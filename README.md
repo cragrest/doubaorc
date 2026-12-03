@@ -6,7 +6,7 @@
 > 本项目不含任何逆向、抓包、私有接口调用。它只做一件事：**把你在自己设备上主动发起的指令，用自己的通道，落到自己手机的界面上。**
 
 <p align="center">
-  <img src="https://aka.doubaocdn.com/s/TftUjk4d3r" width="120" alt="Doubao RC icon">
+  <img src="https://aka.doubaocdn.com/s/8JkUP2dNUi" width="120" alt="Doubao RC icon">
 </p>
 
 <p align="center">
@@ -117,7 +117,11 @@ flowchart LR
 
 ### 1. 装 APK
 
-从 [Releases](../../releases) 下载最新 `doubao-remote-x.y.z.apk`，直接安装。
+从 [Releases](../../releases) 下载最新 `doubao-remote-x.y.z.apk`，直接安装。若 Releases 里还没有附件，也可以按文末[从源码构建](#从源码构建)自行打包。
+
+> [!NOTE]
+> 每换一次包名都是新的应用，无法覆盖升级。升级前请在旧版本里先关掉服务，装完重新开一次无障碍权限。
+
 首次打开会要求你选执行模式，选「免 Root」就能用。
 
 ### 2. 开无障碍
