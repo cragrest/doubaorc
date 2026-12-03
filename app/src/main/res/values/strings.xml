@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">豆包远控</string>
+    <string name="a11y_label">豆包远控</string>
+    <string name="accessibility_description">允许豆包远控读取当前界面，并执行点击、滑动、输入等操作。只执行你自己在豆包办公任务模式里发起、由你自己的通道下发的任务；不向第三方上传界面内容，也不控制他人设备。</string>
+    <string name="notif_channel_name">远控状态</string>
+    <string name="notif_channel_desc">显示豆包远控的连接状态和正在执行的任务</string>
+</resources>
