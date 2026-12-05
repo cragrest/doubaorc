@@ -1,0 +1,22 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+*.keystore
+*.jks
+release.keystore
+
+# 构建产物与签名材料不入库
+**/build/
+/dist/
+/keystore/
+
+# Python 缓存
+__pycache__/
+*.pyc

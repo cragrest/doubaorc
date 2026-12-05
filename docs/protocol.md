@@ -1,0 +1,117 @@
+# 协议
+
+手机与云端之间只有一条公共 ntfy 通道。下行 topic 是通道里给的那个 topic，上行是同一个 topic 加一个 `r`。两边都只做出站连接，谁都不监听端口。
+
+## 信封
+
+每条消息是一个 JSON 信封，业务数据放 `data`：
+
+```json
+{
+  "v": 2,
+  "kind": "task",
+  "id": "t1a2b3c4d5e",
+  "seq": 0,
+  "data": "<base64(业务 JSON)>",
+  "sig": "<HMAC-SHA256 前 32 位 hex>"
+}
+```
+
+签名算的是 `kind:id:seq:data` 这串拼接文本，不是 JSON 原文。JSON 在各语言里的字段顺序和空格不保证一致，直接签原文会让 python 端和 Kotlin 端对不上；签 `data` 的 base64 逐字节可比。
+
+`v:1` 只签 `data`，接收端仍然兼容，方便老客户端过渡。
+
+签名只防伪造，不加密。公共 topic 上的内容是明文可读的，别往里塞密码。
+
+## 消息类型
+
+| kind | 方向 | 用途 |
+|---|---|---|
+| `task` | 云 → 机 | 下发任务 |
+| `ack` | 机 → 云 | 签收或拒收，带 `accepted` 与 `reason` |
+| `batch` | 机 → 云 | 批量回传步骤结果 |
+| `task_done` | 机 → 云 | 任务结束，带 `ok` 与 `failed_step` |
+| `ping` / `pong` | 双向 | 连通性检查，回执里带 `device_id` 与 `a11y` |
+
+## 任务字段
+
+```json
+{
+  "task_id": "t1a2b3c4d5e",
+  "goal": "打开设置搜蓝牙",
+  "steps": [{ "action": "ui_dump", "args": {} }],
+  "created_ms": 1766000000000,
+  "ttl": 300,
+  "device_id": "android-e95d8276",
+  "allow_sensitive": false
+}
+```
+
+`device_id` 不匹配直接拒收；`created_ms + ttl` 早于当前时间的任务也拒收。同一个 `task_id` 重发不会执行两遍。
+
+一分钟最多接受 12 个任务，超出的回拒收。
+
+## 动作表
+
+| action | 参数 | 说明 |
+|---|---|---|
+| `tap` | `{x, y}` | 点坐标，用节点返回的 `center` 最稳 |
+| `swipe` | `{x1, y1, x2, y2, ms?}` | 滑动 |
+| `key` | `{code}` | 仅 `KEYCODE_BACK`、`HOME`、`APP_SWITCH`、`NOTIFICATION` |
+| `input_text` | `{text}` | 输入文字，setText 优先，失败退剪贴板粘贴 |
+| `tap_text` | `{text, index?}` | 按可见文字点 |
+| `tap_id` | `{resource_id}` | 按控件 id 点，字段名是 `resource_id` |
+| `ui_dump` | `{}` | 读当前界面控件树 |
+| `wait_until` | `{text?, id?, timeout_ms?}` | 等界面到位，兼作最终状态断言 |
+| `wait` | `{ms}` | 盲等，能不用就不用 |
+| `open_app` | `{package}` | 按包名启动 |
+| `open_url` | `{url}` | 打开链接 |
+| `screenshot` | `{}` | 截图，base64 走分片传输 |
+| `noop` | `{}` | 空操作，用于保持任务时序 |
+| `diag` | `{}` | 诊断：连接状态、重连次数、最后错误、无障碍是否在位 |
+
+参数在 `A11yExecutor` 里逐项校验，缺字段直接判该步失败并说明缺哪个，不会带着半个参数去执行。
+
+定位优先级是 `tap_id` 大于 `tap_text` 大于坐标。用坐标时必须取 `ui_dump` 返回的 `center`，按屏幕比例估出来的点会随系统栏和刘海偏移。
+
+## 步骤返回
+
+```json
+{
+  "index": 2,
+  "step_id": "s2",
+  "ok": true,
+  "duration_ms": 291,
+  "detail": {
+    "nodes": [
+      {"i": 0, "class": "SearchView", "text": "", "desc": "搜索",
+       "id": "search_view", "clickable": false,
+       "bounds": [0, 329, 720, 441], "center": [360, 385]}
+    ],
+    "count": 36,
+    "shown": 13,
+    "truncated": true
+  }
+}
+```
+
+`count` 是真实总数，`shown` 是这次真的传回来的数量。节点按字符预算裁切，保证整条不超通道单条上限。失败时额外带 `snapshot`，内含当前屏幕前 8 个控件，用来让云端重新决策。
+
+## 分片
+
+ntfy 单条正文上限 4096 字节。信封本身也要占位置，所以正文预算压到 3800，留给签名和字段。
+
+超出的回执按 `part` / `total` 切片发送，接收端按顺序拼回。缺任何一片就等于没收到：`ntfy_client.py` 会把不完整的回执报成失败，而不是拿半截数据去猜。
+
+## 客户端命令
+
+仓库里的 `sandbox/ntfy_client.py` 只用 Python 标准库，不走 pip：
+
+```bash
+python3 sandbox/ntfy_client.py "<channel>" doctor                  # 体检
+python3 sandbox/ntfy_client.py "<channel>" send "目标" '<steps>'    # 只发，打印 task_id
+python3 sandbox/ntfy_client.py "<channel>" run  "目标" '<steps>'    # 发并等到结果
+python3 sandbox/ntfy_client.py "<channel>" listen --timeout 90     # 只收结果
+```
+
+`run` 会先等 `ack`，等不到按 `--retries` 重发；拿到签收后再等 `task_done`。`--device` 用来限制只让某台手机执行。
