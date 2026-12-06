@@ -37,8 +37,20 @@ import java.util.concurrent.TimeUnit
 class BridgeService : Service() {
 
     companion object {
+        // 实际在连的主机，可能与配置里的不同：自动换线之后两者本来就会分开
+        @Volatile
+        var activeHost: String = ""
+
         const val ACTION_START = "com.windrest.doubaorc.START"
         const val ACTION_STOP = "com.windrest.doubaorc.STOP"
+
+        const val ACTION_RECONNECT = "com.windrest.doubaorc.RECONNECT"
+
+        /** 换通道后调用；服务没在跑就只是启动。 */
+        fun reloadChannel(ctx: android.content.Context) {
+            val i = Intent(ctx, BridgeService::class.java).setAction(ACTION_RECONNECT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
+        }
         private const val CHANNEL_ID = "bridge_status"
         private const val NOTIF_ID = 1001
         private val BACKOFF = longArrayOf(1, 2, 4, 8, 15, 30)
@@ -148,14 +160,40 @@ class BridgeService : Service() {
     private var ws: WebSocket? = null
     private var thread: Thread? = null
 
-    /** 当前正在连的端点下标，失败后前进一格。 */
+    /**
+     * 连接代际。换通道时 +1，老线程看到自己的代际过期就退出。
+     *
+     * 只靠 running 布尔不够：换通道是"停了立刻再起"，老循环会以为自己还该活着，
+     * 结果同一时间挂着两条流，一条在新通道、一条还在旧通道上。
+     */
     @Volatile
-    private var serverIdx = 0
+    private var epoch = 0
+
+    // 多台并行时每台都有一条流，换通道时要全取消，否则旧机器上的流还挂着继续读
+    private val streamCalls = java.util.Collections.synchronizedSet(mutableSetOf<okhttp3.Call>())
+
+    /**
+     * 当前正在连的端点，记 URL 而不是下标。
+     *
+     * 端点表会随 markDead 重排，下标指向的机器会跟着变：原来 0 是 ntfy.sh，
+     * 把它挪到最后之后 0 变成 envs.net，再 +1 就跳回刚失败的那台。按 URL 记就不存在这个漂移。
+     */
+    @Volatile
+    private var activeServer = ""
+
+    /** 任务是从哪台收到的：回执必须发回同一台，否则对方在自己的流上永远等不到。 */
+    @Volatile
+    private var taskServer = ""
 
     private fun currentServer(): String {
-        val list = Config.endpoints(this)
-        return list[serverIdx % list.size]
+        val now = activeServer
+        if (now.isNotEmpty()) return now
+        val first = Config.endpoints(this).firstOrNull().orEmpty()
+        activeServer = first
+        return first
     }
+
+    private fun replyServer(): String = taskServer.ifEmpty { currentServer() }
 
     @Volatile private var running = false
     @Volatile private var cancelFlag = false
@@ -181,6 +219,10 @@ class BridgeService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_RECONNECT -> {
+                reloadChannelNow()
+                return START_STICKY
+            }
             else -> start()
         }
         return START_STICKY
@@ -192,19 +234,41 @@ class BridgeService : Service() {
         running = true
         getSharedPreferences("bridge", MODE_PRIVATE).edit()
             .putBoolean("service_running", true).apply()
-        thread = Thread({ loop() }, "bridge-io").also { it.start() }
+        val my = epoch
+        thread = Thread({ loop(my) }, "bridge-io").also { it.start() }
+    }
+
+    /**
+     * 换通道后重连。
+     *
+     * 先让老线程看到代际过期并 cancel 掉正在读的流，再起新线程；
+     * 不 join 太久——旧线程可能卡在 socket 读上，cancel 之后它会自己退。
+     */
+    private fun reloadChannelNow() {
+        epoch += 1
+        synchronized(streamCalls) {
+            streamCalls.forEach { runCatching { it.cancel() } }
+            streamCalls.clear()
+        }
+        activeServer = ""
+        taskServer = ""
+        val old = thread
+        running = false
+        runCatching { old?.join(1200) }
+        start()
+        updateStatus("通道已切换，重连中…")
     }
 
     // ------------------------------------------------------------ 连接循环
 
-    private fun loop() {
-        if (Config.mode(this) == Config.MODE_NTFY) loopNtfy() else loopWs()
-        updateStatus("已停止")
+    private fun loop(my: Int) {
+        if (Config.mode(this) == Config.MODE_NTFY) loopNtfyAll(my) else loopWs(my)
+        if (epoch == my) updateStatus("已停止")
     }
 
-    private fun loopWs() {
+    private fun loopWs(my: Int) {
         var attempt = 0
-        while (running) {
+        while (running && epoch == my) {
             val rawUrl = Config.url(this)
             val token = Config.token(this)
             if (rawUrl.isEmpty()) {
@@ -226,9 +290,6 @@ class BridgeService : Service() {
                     attempt = 0
                     connected = true
                     updateStatus("已连接")
-                    // 绑定过即记下，断线不会让引导退回上一步
-                    getSharedPreferences("bridge", MODE_PRIVATE).edit()
-                        .putBoolean("bound_once", true).apply()
                     webSocket.send(helloJson(deviceId()))
                     opened.countDown()
                 }
@@ -276,19 +337,32 @@ class BridgeService : Service() {
     }
 
     /**
-     * 公共通道循环，走 ntfy 的 /json 流式端点。
+     * 同时订阅所有端点。
      *
-     * 每条消息带 id，记住最新 id 后以 since=<id> 重连即可补回断线期间的消息，
-     * 服务端缓存 12 小时。与 ws 的 cursor 续传是同一思路。
+     * 限流是按 IP 算的，而"我这边的 IP"和"豆包那台机器的 IP"不是同一个——
+     * 一边被限流不代表另一边也满。既然两端都只做出站，多连几台的成本只是几个线程，
+     * 换来的是任何一台还活着就能收到指令。哪台先送到就在哪台回执，不合并去重靠 task_id。
      */
-    private fun loopNtfy() {
+    private fun loopNtfyAll(my: Int) {
+        val servers = Config.endpoints(this)
+        servers.forEach { s ->
+            Thread({ watchNtfy(my, s) }, "ntfy-" + s.substringAfter("://").take(20)).start()
+        }
+        // 主管线只负责看代际：换通道时 epoch 一变，所有 worker 自己退
+        while (running && epoch == my) Thread.sleep(400)
+    }
+
+    /** 单台订阅循环。每台各自重连、各自记 since，互不影响。 */
+    private fun watchNtfy(my: Int, fixedServer: String) {
         var attempt = 0
         var since = ""
-        // 连上过再断，多半是换网或省电掐流，原地重连即可，不必换服务器也不必报错
+        // 连上过再断，多半是换网或省电掐流，原地重连即可，不必换服务器也不必报错。
+        // 但这条只对"流还开着时出的错"成立：流被干净收尾之后必须复位，
+        // 否则下一轮连不上也当成抖动，会永远赖在一台已经挂掉的机器上。
         var streamed = false
 
-        while (running) {
-            val server = currentServer().trimEnd('/')
+        while (running && epoch == my) {
+            val server = fixedServer.trimEnd('/')
             val topic = Config.ntfyTopic(this)
             val key = Config.ntfyKey(this)
             if (topic.isEmpty()) {
@@ -305,7 +379,9 @@ class BridgeService : Service() {
 
             updateStatus("连接中…")
             try {
-                httpStream.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                val call = httpStream.newCall(Request.Builder().url(url).build())
+                streamCalls.add(call)
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         // 429/5xx 大多是额度或实例过载：记下来，下一轮自动绕开
                         if (resp.code == 429 || resp.code >= 500) Config.markDead(this, server)
@@ -314,13 +390,11 @@ class BridgeService : Service() {
                     }
                     attempt = 0
                     streamed = true
+                    activeHost = server.removePrefix("https://").removePrefix("http://")
                     updateStatus("已连接")
-                    // 绑定过一次就记住：引导页不会因为一次断线又退回第 3 步
-                    getSharedPreferences("bridge", MODE_PRIVATE).edit()
-                        .putBoolean("bound_once", true).apply()
                     val src = resp.body?.source() ?: throw IOException("没有响应体")
 
-                    while (running) {
+                    while (running && epoch == my) {
                         val line = src.readUtf8Line() ?: break
                         if (line.isBlank()) continue
 
@@ -341,9 +415,14 @@ class BridgeService : Service() {
 
                         val opened = NtfyCodec.open(raw, key) ?: continue
 
+                        // 收到第一条能解开的消息才认这条通道：能验签就说明对方手里有同一把 key，
+                        // 比"连上了"强得多——连接成功只证明网络通，不证明找对了人。
+                        bindOnFirstMessage()
+
                         when (opened.first) {
                             "task" -> {
                                 // 安全闸：只认绑定时那条通道，除非用户自己关掉限制
+                                taskServer = server
                                 if (Config.trustBound(this) && !Config.isBoundChannel(this)) {
                                     appendLog("拒收：通道未绑定")
                                     work.execute {
@@ -400,6 +479,8 @@ class BridgeService : Service() {
                         }
                     }
                 }
+                // 服务端收尾（EOF）不是异常，但也说明这一轮连接结束了
+                streamed = false
             } catch (t: Throwable) {
                 if (streamed && t is IOException) {
                     // 已经跑通过，断线只当网络抖动：不记错误、不换线，1 秒后原地重连
@@ -412,9 +493,8 @@ class BridgeService : Service() {
                 Config.markDead(this, server)
                 lastError = "${t.javaClass.simpleName}: ${t.message ?: ""}".take(120)
                 if (running) updateStatus("通道断开: ${t.message ?: t.javaClass.simpleName}")
-                // 自动多路：这一台从头就连不上，换下一台，不打断用户
-                val all = Config.endpoints(this)
-                if (all.size > 1) serverIdx = (serverIdx + 1) % all.size
+                // 多台并行时不必再"换线"：这一台自己退避重试，别的台照常收
+                since = ""
             }
 
             if (!running) break
@@ -781,7 +861,7 @@ class BridgeService : Service() {
             .put("class", n.optString("class").take(20))
             .put("text", n.optString("text").take(36))
             .put("desc", n.optString("desc").take(18))
-            .put("id", n.optString("id").take(26))
+            .put("id", n.optString("id").take(48))
             .put("clickable", n.optBoolean("clickable"))
             .put("bounds", n.optJSONArray("bounds"))
             .put("center", n.optJSONArray("center"))
@@ -804,12 +884,24 @@ class BridgeService : Service() {
             lastFlush = System.currentTimeMillis()
 
             if (env.length <= MAX_BODY) {
-                publish(currentServer(), Config.replyTopic(ctx), env)
+                publish(replyServer(), Config.replyTopic(ctx), env)
             } else {
                 // 分片：单张截图的 base64 就会超出 4096 字节。整条 payload 切成若干块，
                 // 接收端按 part 拼回，拼不齐视为未送达，不给出半张图。
                 val full = payload.toString()
-                val chunk = 2600
+                // 片长要按真实信封量一次：base64 之后会比原片大三分之一，再叠签名与字段，
+                // 2600 的片子拼出来常在 3.7–3.9KB，偶尔就越过上限，结果是整张截图被降级成
+                // 一句 truncated_detail —— 图还在手机里，AI 却永远看不到。这里逐级退让。
+                var chunk = 2600
+                for (size in intArrayOf(2600, 2000, 1500, 1100, 800, 600)) {
+                    val probePiece = JSONObject()
+                        .put("type", "chunk").put("task_id", taskId).put("part", 0)
+                        .put("total", 99).put("bytes", full.length)
+                        .put("data", full.substring(0, minOf(size, full.length)))
+                    val probeEnv = NtfyCodec.envelope("chunk", taskId, seq, probePiece, Config.ntfyKey(ctx))
+                    if (probeEnv.length <= MAX_BODY) { chunk = size; break }
+                    chunk = size
+                }
                 val total = (full.length + chunk - 1) / chunk
                 var part = 0
                 var sentAll = true
@@ -829,7 +921,7 @@ class BridgeService : Service() {
                         sentAll = false
                         break
                     }
-                    publish(currentServer(), Config.replyTopic(ctx), env)
+                    publish(replyServer(), Config.replyTopic(ctx), env)
                     part += 1
                 }
                 if (sentAll) {
@@ -860,7 +952,7 @@ class BridgeService : Service() {
                     .put("results", slim)
                 val slimEnv = NtfyCodec.envelope("batch", taskId, seq, slimPayload, Config.ntfyKey(ctx))
                 seq += 1
-                publish(currentServer(), Config.replyTopic(ctx), slimEnv)
+                publish(replyServer(), Config.replyTopic(ctx), slimEnv)
             }
         }
 
@@ -872,7 +964,7 @@ class BridgeService : Service() {
             failedStep?.let { payload.put("failed_step", it) }
             if (cancelled) payload.put("cancelled", true)
             val env = NtfyCodec.envelope("task_done", taskId, 999, payload, Config.ntfyKey(ctx))
-            publish(currentServer(), Config.replyTopic(ctx), env)
+            publish(replyServer(), Config.replyTopic(ctx), env)
         }
     }
 
@@ -886,7 +978,7 @@ class BridgeService : Service() {
             .put("ts", System.currentTimeMillis())
         if (reason.isNotEmpty()) p.put("reason", reason)
         val env = NtfyCodec.envelope("ack", taskId, 0, p, Config.ntfyKey(this))
-        publish(currentServer(), Config.replyTopic(this), env)
+        publish(replyServer(), Config.replyTopic(this), env)
     }
 
     /** 失败现场：带回当前屏幕的前几个控件。 */
@@ -920,7 +1012,12 @@ class BridgeService : Service() {
             .put("connected", connected)
             .put("mode", Config.mode(this))
             .put("server", Config.ntfyServer(this))
-            .put("topic_head", Config.ntfyTopic(this).take(10))
+            // 实际在连的那台：它和配置里的 server 不一致，就说明已经换过线了
+            .put("active_server", currentServer())
+            // topic 不是秘密，key 才是；报全了才看得出两端是不是同一个通道
+            .put("topic", Config.ntfyTopic(this))
+            .put("bound", Config.boundTopic(this))
+            .put("trust_bound", Config.trustBound(this))
             .put("uptime_ms", if (connectedSince > 0) System.currentTimeMillis() - connectedSince else 0)
             .put("reconnects", reconnects)
             .put("last_error", lastError)
@@ -938,7 +1035,8 @@ class BridgeService : Service() {
         for (other in Config.endpoints(this)) {
             if (other.trimEnd('/') == server.trimEnd('/')) continue
             if (post(other, topic, body)) {
-                serverIdx = Config.endpoints(this).indexOf(other).coerceAtLeast(0)
+                // 只把这一条发出去，不动正在挂着的那条流：换台要连同 since 一起重置，
+                // 那是 loopNtfy 的事，这里插一脚只会让流和 since 对不上
                 return true
             }
         }
@@ -1034,6 +1132,20 @@ class BridgeService : Service() {
         } else {
             startForeground(NOTIF_ID, n)
         }
+    }
+
+    /**
+     * 首条消息到达即绑定。
+     *
+     * 引导第 3 步等的是"豆包回了第一条"，不是"通道连上了"：连接成功只说明网络通，
+     * 把绑定判据放在这里，用户看到第 4 步时才真的有人能给他下指令。
+     */
+    private fun bindOnFirstMessage() {
+        if (Config.boundTopic(this).isNotEmpty()) return
+        Config.bindCurrent(this)
+        getSharedPreferences("bridge", MODE_PRIVATE).edit()
+            .putBoolean("bound_once", true).apply()
+        appendLog("已绑定当前通道")
     }
 
     private fun updateStatus(text: String) {

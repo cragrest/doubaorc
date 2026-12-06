@@ -176,7 +176,8 @@ class OnboardView(private val host: UiHost) {
     fun bind() {
         val a11yOn = A11yService.instance != null
         val hasChannel = host.channelText().isNotEmpty()
-        val bound = BridgeService.connected || host.prefs().getBoolean("bound_once", false)
+        // 只认"豆包真的回来过"，不认"网络连上了"：后者会让第 3 步在消息还没发出去时就跳过去
+        val bound = host.prefs().getBoolean("bound_once", false)
         val real = when {
             !a11yOn -> 1
             !hasChannel -> 2

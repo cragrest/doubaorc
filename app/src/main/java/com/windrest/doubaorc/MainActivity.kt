@@ -240,7 +240,7 @@ class MainActivity : Activity(), UiHost {
             shellOnly -> "Shizuku/Root 已就绪：能点、能输入、能开应用；读屏与截图仍建议开无障碍"
             !a11yOn -> "去开启无障碍，AI 才能看到并点击界面"
             busy -> BridgeService.lastStatus
-            connected -> "空闲，等任务"
+            connected -> "空闲，等任务 · ${BridgeService.activeHost.ifEmpty { "通道" }}"
             running -> "正在连通道，稍等"
             else -> "打开开关就能接任务"
         }
@@ -264,8 +264,7 @@ class MainActivity : Activity(), UiHost {
             if (BridgeService.stepsToday > 0) add("${BridgeService.stepsToday} 步")
         }.joinToString(" · ")
 
-        homeView.bind(
-            HomeState(
+        val state = HomeState(
                 title = title,
                 subtitle = subtitle,
                 dotColor = color,
@@ -283,11 +282,29 @@ class MainActivity : Activity(), UiHost {
                 hasChannel = channelText().isNotEmpty(),
                 error = if (!connected && !busy) BridgeService.lastError.take(90) else ""
             )
-        )
         homeView.tickLog()
-        if (page == PAGE_SETTINGS) settingsView.bind()
-        // 引导页按真实状态推进
-        if (page == PAGE_ONBOARD) onboardView.bind()
+        // 三个界面各自兜住异常：任何一次系统查询（Shizuku 掉线、su 不存在、厂商 ROM 的
+        // PackageManager 抛 SecurityException）都不能让后面的视图停在旧值上。
+        // 以前一次抛错停在设置页中段，通道那一行就永远显示上一条通道，而复制走的是另一条路径。
+        safeBind("home") { homeView.bind(state) }
+        if (page == PAGE_SETTINGS) safeBind("settings") { settingsView.bind() }
+        if (page == PAGE_ONBOARD) safeBind("onboard") { onboardView.bind() }
+    }
+
+    /**
+     * 一次界面刷新炸掉时，用户看到的现象是"某个值不更新"，而堆栈哪儿都不留。
+     *
+     * 每个区域各自兜住，互不牵连；现场写进 cacheDir/ui-error.txt，能跟着诊断一起导出来。
+     */
+    private fun safeBind(area: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            runCatching {
+                val f = java.io.File(cacheDir, "ui-error.txt")
+                f.writeText("$area ${System.currentTimeMillis()}\n" + android.util.Log.getStackTraceString(t))
+            }
+        }
     }
 
     // ============================================================ 交互
@@ -455,6 +472,9 @@ class MainActivity : Activity(), UiHost {
         val key = UUID.randomUUID().toString().replace("-", "")
         // 每次换一条就换一台实例，某台抽风时用户多点两下就能换到活的那台
         Config.saveNtfy(this, Config.nextChannelServer(this), topic, key)
+        // 自己生成的通道就直接认下：key 是本机随机出来的，不存在"别人塞一条"的问题
+        Config.bindCurrent(this)
+        if (prefs().getBoolean("service_running", false)) BridgeService.reloadChannel(this)
         refresh()
         note("通道已生成，复制给豆包")
     }
@@ -521,8 +541,16 @@ class MainActivity : Activity(), UiHost {
             note("还没有通道")
             return
         }
-        startBridge()
-        note("正在用这个通道连")
+        // 服务可能已经在别的通道上跑着：只发 START 会被 start() 里的 running 挡掉，
+        // 于是界面显示已就绪，实际还挂在旧通道上——用 RECONNECT 才会真的换过去
+        BridgeService.reloadChannel(this)
+        note(
+            if (Config.trustBound(this) && !Config.isBoundChannel(this))
+                "已连，但这条不是绑定通道，任务会被拒；去设置 → 安全重绑或关掉限制"
+            else "正在用这个通道连"
+        )
+        // 先刷一次，卡片当场换掉；800ms 后再刷一次，等 activeHost 更新出"正在连哪台"
+        refresh()
         ticker.postDelayed({ refresh() }, 800)
     }
 

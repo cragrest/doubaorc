@@ -124,6 +124,12 @@ class CursorOverlay(private val service: AccessibilityService) {
         private val dragFrom = PointF(-1000f, -1000f)
         private var dragOn = false
         private var dragAlpha = 0f
+        /** 拖影透明度：点完就归零，否则那条线会一直挂在屏上，只是变淡。 */
+        private var trailAlpha = 1f
+        private val loc = IntArray(2)
+        private var offX = 0f
+        private var offY = 0f
+        private var offsetDone = false
         private var rippleR = 0f
         private var rippleAlpha = 0f
         private var pressScale = 1f
@@ -227,6 +233,7 @@ class CursorOverlay(private val service: AccessibilityService) {
             r.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(a: android.animation.Animator) {
                     rippleAlpha = 0f
+                    fadeTrail()
                     invalidate()
                 }
             })
@@ -314,6 +321,32 @@ class CursorOverlay(private val service: AccessibilityService) {
         private fun pushTrail(x: Float, y: Float, cap: Int = 18) {
             trail.add(PointF(x, y))
             while (trail.size > cap) trail.removeAt(0)
+            trailAlpha = 1f
+        }
+
+        /**
+         * 拖影散掉。
+         *
+         * 原来只靠 idleAlpha 统一变淡到 0.28，那条从上一落点连过来的线就一直留在屏幕上——
+         * 用户看到的是"点完还有一道影子不消失"。这里让它自己淡到零并清空点序列。
+         */
+        private fun fadeTrail() {
+            if (trail.size <= 1) { trail.clear(); return }
+            ValueAnimator.ofFloat(trailAlpha, 0f).apply {
+                duration = 420
+                addUpdateListener {
+                    trailAlpha = it.animatedValue as Float
+                    invalidate()
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(a: android.animation.Animator) {
+                        trail.clear()
+                        dragOn = false
+                        invalidate()
+                    }
+                })
+                start()
+            }
         }
 
         private fun dirty(x: Float, y: Float, pad: Float = 44f * d) {
@@ -322,6 +355,16 @@ class CursorOverlay(private val service: AccessibilityService) {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            // 无障碍报的坐标是屏幕坐标，画布却是这个浮层窗口自己的坐标。
+            // 窗口只要没有真正贴到屏幕原点（带刘海/状态栏的机器上很常见），
+            // 画出来的点就会整体偏一段——用户看到的是"光标比实际点的位置低一截"。
+            if (!offsetDone) {
+                getLocationOnScreen(loc)
+                offX = loc[0].toFloat()
+                offY = loc[1].toFloat()
+                offsetDone = true
+            }
+            if (offX != 0f || offY != 0f) canvas.translate(-offX, -offY)
             if (!visible) return
             if (pos.x < -900f) return
 
@@ -334,7 +377,7 @@ class CursorOverlay(private val service: AccessibilityService) {
                 else -> null
             }
             if (lineFrom != null) {
-                val alpha = if (dragOn) dragAlpha else am * 0.55f
+                val alpha = if (dragOn) dragAlpha else trailAlpha * am * 0.55f
                 trailPaint.color = Color.parseColor("#4C6FFF")
                 trailPaint.strokeCap = Paint.Cap.ROUND
                 trailPaint.strokeWidth = 7f * d

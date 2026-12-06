@@ -60,6 +60,7 @@ class SettingsView(private val host: UiHost) {
     private lateinit var channelLine: TextView
     private lateinit var channelEmpty: TextView
     private lateinit var channelTip: TextView
+    private lateinit var channelConn: TextView
     private lateinit var connectBtn: android.widget.Button
     private lateinit var regenBtn: android.widget.Button
     private lateinit var channelInput: EditText
@@ -113,6 +114,21 @@ class SettingsView(private val host: UiHost) {
     )
 
     private fun titleOf(id: Int): String = pageTitles[id] ?: "设置"
+
+    /**
+     * 卡片上只留能认出"是哪条"的部分。
+     *
+     * 整行 `host/topic#key` 有六十多个字符，单行末尾省略会把 topic 尾巴和 key 一起吃掉，
+     * 换过通道之后两张卡在屏幕上长得一样——用户只能靠点一下复制再对比，很容易以为没换成功。
+     */
+    private fun shortenChannel(ch: String): String {
+        if (ch.isEmpty()) return ""
+        val hash = ch.indexOf('#')
+        if (hash < 0) return ch
+        val head = ch.substring(0, hash)
+        val key = ch.substring(hash + 1)
+        return if (key.length <= 6) ch else "$head#${key.take(6)}…"
+    }
 
     private val pages = HashMap<Int, LinearLayout>()
 
@@ -319,6 +335,11 @@ class SettingsView(private val host: UiHost) {
             addView(channelEmpty)
             channelTip = ui.caption("点一下复制").apply { setPadding(0, ui.dp(6), 0, 0) }
             addView(channelTip)
+            channelConn = ui.caption("").apply {
+                setPadding(0, ui.dp(4), 0, 0)
+                visibility = View.GONE
+            }
+            addView(channelConn)
 
             connectBtn = ui.primaryButton("生成通道并复制提示词") { connectAct() }.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -337,8 +358,8 @@ class SettingsView(private val host: UiHost) {
             }
             // 多路默认开：一台实例挂掉或额度用完时自己换下一台，用户不必知道换了
             addView(ui.switchRow(
-                "自动换线路",
-                "一台不通或额度用完，自动换下一台",
+                "多路同开",
+                "同时订阅所有公共实例，哪台先送到都收；限流按 IP 算，两边不同源",
                 ui.toggle().apply {
                     setCheckedSilently(Config.autoRoute(ui.ctx))
                     onUserToggle = { on -> Config.setAutoRoute(ui.ctx, on) }
@@ -763,6 +784,27 @@ class SettingsView(private val host: UiHost) {
         val hasChannel = host.channelText().isNotEmpty()
         val running = BridgeService.connectedSince > 0
 
+        // 通道信息排在最前：它是这一页唯一会变、也是用户唯一会核对的字段。
+        // 放在高处是为了不让下面任何一次系统查询（Shizuku、su、电池）在抛错时把它一起截断。
+        val ch = host.channelText()
+        val shown = shortenChannel(ch)
+        if (channelLine.text.toString() != shown) channelLine.text = shown
+        channelLine.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
+        channelEmpty.visibility = if (ch.isEmpty()) View.VISIBLE else View.GONE
+        channelTip.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
+        connectBtn.text = if (ch.isEmpty()) "生成通道并复制提示词" else "用这条连接"
+        connectBtn.visibility = if (ch.isNotEmpty() && running) View.GONE else View.VISIBLE
+        if (ch.isNotEmpty() && running) channelTip.text = "正在用这条连接；点一下复制"
+        regenBtn.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
+        // 实际在连哪台，和上面配置的那条是两件事：加上自动换线路，两者本来就可能不同，
+        // 以前只显示配置值，用户看不出"配置换了但流还挂在旧机器上"
+        channelConn.text = when {
+            ch.isEmpty() -> ""
+            BridgeService.activeHost.isEmpty() -> "服务没开，还没连"
+            else -> "正在连 ${BridgeService.activeHost}"
+        }
+        channelConn.visibility = if (channelConn.text.isEmpty()) View.GONE else View.VISIBLE
+
         statusText.text = when {
             !a11yOn -> "还差一步：开无障碍"
             !hasChannel -> "无障碍已开，还没有通道"
@@ -829,35 +871,32 @@ class SettingsView(private val host: UiHost) {
         }
         vAbout.text = host.versionName()
 
+        // 这两项要跑 su、查包名，个别 ROM 上会抛；读不到就显示"读不到"，不连累别的行
+        val shizukuNow = runCatching { ShellBridge.shizukuState() }.getOrNull()
+        val rootNow = runCatching { ShellBridge.rootState() }.getOrNull()
+
         a11yValue.text = if (a11yOn) "已开启" else "未开启"
         a11yValue.setTextColor(if (a11yOn) p.ok else p.error)
         batteryValue.text = host.batteryLabel()
         batteryValue.setTextColor(if (host.batteryLabel() == "未优化") p.ok else p.warn)
         bootValue.text = if (Config.autostart(ui.ctx)) "已允许" else "未允许"
         bootValue.setTextColor(if (Config.autostart(ui.ctx)) p.ok else p.warn)
-        shizukuValue.text = when (ShellBridge.shizukuState()) {
+        shizukuValue.text = when (shizukuNow) {
             ShellBridge.ShizukuState.GRANTED -> "已授权"
             ShellBridge.ShizukuState.DENIED -> "未授权（服务在跑）"
             ShellBridge.ShizukuState.STOPPED -> "已安装，未启动"
             ShellBridge.ShizukuState.ABSENT -> "未安装"
+            null -> "读不到"
         }
-        shizukuValue.setTextColor(if (ShellBridge.shizukuGranted()) p.ok else p.muted)
-        rootValue.text = when (ShellBridge.rootState()) {
+        shizukuValue.setTextColor(if (shizukuNow == ShellBridge.ShizukuState.GRANTED) p.ok else p.muted)
+        rootValue.text = when (rootNow) {
             ShellBridge.RootState.GRANTED -> "已授权"
             ShellBridge.RootState.DENIED -> "有管理程序，未授权"
             ShellBridge.RootState.ABSENT -> "没有 root"
+            null -> "读不到"
         }
-        rootValue.setTextColor(if (ShellBridge.hasRoot()) p.ok else p.muted)
+        rootValue.setTextColor(if (rootNow == ShellBridge.RootState.GRANTED) p.ok else p.muted)
 
-        val ch = host.channelText()
-        channelLine.text = ch
-        channelLine.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
-        channelEmpty.visibility = if (ch.isEmpty()) View.VISIBLE else View.GONE
-        channelTip.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
-        connectBtn.text = if (ch.isEmpty()) "生成通道并复制提示词" else "用这条连接"
-        connectBtn.visibility = if (ch.isNotEmpty() && running) View.GONE else View.VISIBLE
-        if (ch.isNotEmpty() && running) channelTip.text = "正在用这条连接；点一下复制"
-        regenBtn.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
 
         if (::modeNote.isInitialized) {
             modeNote.text = when {

@@ -82,15 +82,27 @@ object Config {
     /** 一台服务器被判定"暂时别用"的时长：额度按天恢复，但十分钟足够让一次会话绕过去。 */
     private const val DEAD_TTL = 10 * 60 * 1000L
 
-    /** 记录哪台刚刚出来问题，存成 "host|时间戳" 的逗号串。 */
+    /**
+     * 记录哪台刚刚出问题，存成 "host|时间戳" 的逗号串。
+     *
+     * 只刷新出错那一台的时间戳：早先的实现把 whole 表都写成 now，
+     * 结果每失败一台，其他台的十分钟就重新计时，谁都熬不到过期。
+     */
     fun markDead(ctx: Context, server: String) {
         val host = server.trimEnd('/')
         val now = System.currentTimeMillis()
-        val kept = deadServers(ctx).toMutableSet()
-        kept.add(host)
-        val text = kept.joinToString(",") { "$it|$now" }
-        prefs(ctx).edit().putString(KEY_DEAD, text).apply()
+        val kept = LinkedHashMap<String, Long>()
+        for (item in rawDead(ctx).split(",")) {
+            val parts = item.split("|")
+            if (parts.size != 2) continue
+            val ts = parts[1].toLongOrNull() ?: continue
+            if (now - ts < DEAD_TTL) kept[parts[0]] = ts
+        }
+        kept[host] = now
+        prefs(ctx).edit().putString(KEY_DEAD, kept.entries.joinToString(",") { "${it.key}|${it.value}" }).apply()
     }
+
+    private fun rawDead(ctx: Context): String = prefs(ctx).getString(KEY_DEAD, "") ?: ""
 
     fun clearDead(ctx: Context) {
         prefs(ctx).edit().remove(KEY_DEAD).apply()

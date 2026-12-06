@@ -19,10 +19,18 @@ object OnboardRun {
 
     const val PKG = "com.larus.nova"
 
-    /** 新建对话可能的措辞，不同版本换过好几轮。 */
-    private val NEW_CHAT = arrayOf("新对话", "新建对话", "新聊天", "新建会话", "发起新对话")
-    private val WORK_MODE = arrayOf("工作任务", "工作模式", "办公")
+    /**
+     * 下面这些措辞与 id 都是从真机上读出来的，不是猜的。
+     *
+     * 0.2.4 及以前的脚本按「工作任务」找模式，实测这台手机的豆包首页根本没有这四个字：
+     * 新建对话页上是两张模式卡，一张写着「工作」，点进去欢迎语才变成「今天有什么工作要处理？」。
+     */
+    private val NEW_CHAT = arrayOf("创建新对话", "新建对话", "新对话", "新聊天", "新建会话")
+    private val WORK_MODE = arrayOf("工作", "工作任务", "工作模式", "办公")
     private val SEND = arrayOf("发送", "Send")
+    /** 默认模式的欢迎语，切到工作模式后就没了，用它判断切换到底有没有生效。 */
+    private const val WELCOME_DEFAULT = "有什么我能帮你的吗"
+    private const val WELCOME_WORK = "工作"
 
     /**
      * 在后台线程跑完整条脚本。
@@ -68,12 +76,18 @@ object OnboardRun {
         }
         pause(700)
 
-        step("切到工作任务")
-        if (!tapOrReveal(exec, WORK_MODE)) {
-            done(fail(ctx, "切到工作任务", "没找到工作任务或工作模式"))
+        step("切到工作模式")
+        // 模式卡是精确文字「工作」：同一屏欢迎语里也有这两个字，包含匹配会点偏
+        if (!tapOrRevealExact(exec, WORK_MODE)) {
+            done(fail(ctx, "切到工作模式", "没找到「工作」模式卡"))
             return
         }
-        pause(700)
+        // 切换有没有生效以欢迎语为准：默认样式点下去不改字，说明刚才那一下点空了
+        if (!waitWelcome(exec, 2500)) {
+            done(fail(ctx, "切到工作模式", "点了「工作」，欢迎语没有变化"))
+            return
+        }
+        pause(500)
 
         step("点输入框")
         if (!exec.tapEditor()) {
@@ -90,11 +104,52 @@ object OnboardRun {
         pause(450)
 
         step("发送")
-        if (!tapOrReveal(exec, SEND)) {
+        if (!tapOrRevealExact(exec, SEND)) {
             done(fail(ctx, "发送", "没找到发送按钮"))
             return
         }
-        done("已发送，等它回第一条；收到就是绑定完成")
+        // 输入框清空 + 消息列表里出现这段话的开头，才算真的发出去了
+        val echo = text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(10).orEmpty()
+        pause(1200)
+        if (!(echo.isEmpty() || exec.hasText(echo))) {
+            done(fail(ctx, "发送", "点了发送，但消息里没看到这段话"))
+            return
+        }
+
+        // 发完就回到自己，别把用户扔在豆包那边干等：绑定消息是从通道回来的，不是屏幕上等出来的
+        step("切回豆包远控，等它回话")
+        returnToApp(ctx)
+        val bound = waitBound(ctx, 120_000)
+        done(
+            if (bound) "收到回话，已绑定，进入第 4 步"
+            else "没等到回话。检查豆包是否把它当成需要工具才能做的事，或通道是否被限流"
+        )
+    }
+
+    /** 脚本做完事不该把人留在别人的界面里 */
+    private fun returnToApp(ctx: Context) {
+        runCatching {
+            val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            ctx.startActivity(i)
+        }
+    }
+
+    /**
+     * 等首条消息把自己绑上。
+     *
+     * 判据是 bound_once——由 BridgeService 在收到第一条能解开的消息时写入，
+     * 而不是"连接成功"。用户在这一步要的是"豆包真的能对我下指令了"。
+     */
+    private fun waitBound(ctx: Context, timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (ctx.getSharedPreferences("bridge", Context.MODE_PRIVATE)
+                    .getBoolean("bound_once", false)
+            ) return true
+            pause(500)
+        }
+        return false
     }
 
     /** 等目标包到前台；无障碍读到的是当前活动窗口的包名。 */
@@ -117,6 +172,30 @@ object OnboardRun {
         exec.swipeRatio(720, 430)
         pause(700)
         return exec.tapLabel(*labels) != null
+    }
+
+    /** 只认整串相等：模式卡是「工作」，同一屏欢迎语里也有这两个字 */
+    private fun tapOrRevealExact(exec: A11yExecutor, labels: Array<String>): Boolean {
+        if (exec.tapLabelExact(*labels) != null) return true
+        pause(300)
+        exec.swipeRatio(720, 430)
+        pause(700)
+        return exec.tapLabelExact(*labels) != null
+    }
+
+    /**
+     * 等欢迎语从默认样式换成工作样式。
+     *
+     * 豆包切模式是整页重绘，没有回调可听；只能轮询文字。默认欢迎语消失即可认为切过去了，
+     * 不写死工作模式下的那句，免得它哪天改文案又误判。
+     */
+    private fun waitWelcome(exec: A11yExecutor, timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (!exec.hasText(WELCOME_DEFAULT) && exec.hasText(WELCOME_WORK)) return true
+            pause(250)
+        }
+        return !exec.hasText(WELCOME_DEFAULT)
     }
 
     /**

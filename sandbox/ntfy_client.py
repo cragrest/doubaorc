@@ -46,16 +46,26 @@ def parse_channel(channel: str):
         key = key.strip()
     else:
         head = channel
-    head = head.strip().replace("https://", "").replace("http://", "").strip("/")
+    head = head.strip()
+    # 保留用户写明的 scheme：本机假服务端只有 http，写死 https 会直接握手失败
+    scheme = "https"
+    for s in ("http://", "https://"):
+        if head.startswith(s):
+            scheme = s[:-3]
+            head = head[len(s):]
+    head = head.strip("/")
     if not head:
         raise SystemExit("通道数据为空")
+    # 本机/局域网调试走 http：那上面没有证书，默认 https 只会握手失败
+    if scheme == "https" and (head.startswith("127.") or head.startswith("localhost")):
+        scheme = "http"
     if "/" in head:
         host, topic = head.split("/", 1)
     else:
         host, topic = head, ""
     if not topic:
         raise SystemExit("通道数据缺 topic，应形如 ntfy.sh/<topic>#<key>")
-    return "https://" + host, topic, key
+    return scheme + "://" + host, topic, key
 
 
 def sign(key: str, data: str) -> str:

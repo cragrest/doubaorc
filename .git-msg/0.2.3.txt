@@ -1,0 +1,13 @@
+fix(channel): 换通道后仍挂在旧流上，以及选线与回执的三处错位
+
+intent(channel): 换通道后界面显示已就绪，而消息一条也收不到
+decision(channel): 订阅改成多台并行，主管线只守代际，每台一条固定终点的线程各自记 since。限流按出口 IP 算，本机与豆包侧不是一个出口，一台被限不该带着其余几台一起歇
+rejected(channel): 单台轮转。看着像自动择优，实际是主动丢掉其余通道
+rejected(channel): 让云端记住"现在用哪台"。换通道是手机侧动作，云端感知不到，这个状态只能留本机
+decision(channel): 首条能解开的消息才算绑定。原来流一打开就写 bound_once，一条消息没通也报"已绑定"
+decision(executor): 点击交给控件自己 performAction(CLICK)，拿不到可点节点才退回坐标；截图缩放与浮层偏移不再影响落点
+learned(ui): 「工作」模式卡只有文字、没有 id，包含匹配会先撞上欢迎语「今天有什么工作要处理」，点空却像成功
+learned(snapshot): 长 id 在快照里被截断（id 48 / desc 18），tap_id 对长 id 永远命中不到
+learned(overlay): 光标偏低是没扣浮层窗口自身的屏幕偏移；拖影不散是涟漪结束后没清路径
+decision(onboard): 第 3 步以欢迎语变化确认已切到工作模式；发完回本 App 等 bound_once 再进第 4 步
+decision(docs): 敏感一步停下来交给人，密码与支付类不给模型改判的口子，见 docs/takeover.md

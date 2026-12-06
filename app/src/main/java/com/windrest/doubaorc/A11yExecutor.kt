@@ -66,7 +66,7 @@ class A11yExecutor(
         "key" -> "{code:\"KEYCODE_BACK|HOME|APP_SWITCH|NOTIFICATION\"}"
         "input_text" -> "{text:string}"
         "ui_dump" -> "{}"
-        "tap_text" -> "{text:string, index:int 可选}"
+        "tap_text" -> "{text:string, index:int 可选, exact:bool 可选}"
         "tap_id" -> "{resource_id:string}"
         "screenshot" -> "{quality:int 30-95 可选, scale:0.2-1 可选}"
         "open_app" -> "{package:string, 如 com.android.settings}"
@@ -152,8 +152,12 @@ class A11yExecutor(
                 args.optLong("timeout_ms", 8000)
             )
             "tap_text" -> tapByMatcher(args.optString("text", ""), args.optInt("index", 0)) { n ->
-                n.text.contains(args.optString("text", "")) ||
-                        n.desc.contains(args.optString("text", ""))
+                if (args.optBoolean("exact", false)) {
+                    n.text == args.optString("text", "") || n.desc == args.optString("text", "")
+                } else {
+                    n.text.contains(args.optString("text", "")) ||
+                            n.desc.contains(args.optString("text", ""))
+                }
             }
             "tap_id" -> tapByMatcher(args.optString("resource_id", ""), 0) { n ->
                 n.id == args.optString("resource_id", "")
@@ -239,6 +243,24 @@ class A11yExecutor(
         val shown = hit.label()
         return if (tap(hit.rect.centerX(), hit.rect.centerY(), "点「${shown.take(8)}」").ok) shown else null
     }
+
+    /**
+     * 按文字或描述**完全相同**再点。
+     *
+     * 豆包首页那张模式卡只写着「工作」，而同一屏的欢迎语是「今天有什么工作要处理？」——
+     * 用包含匹配会先撞上后者，点下去什么都不发生，脚本还以为切成功了。
+     */
+    fun tapLabelExact(vararg labels: String): String? {
+        val hit = look().firstOrNull { n ->
+            n.clickable && labels.any { l -> n.text == l || n.desc == l }
+        } ?: return null
+        val shown = hit.label()
+        return if (tap(hit.rect.centerX(), hit.rect.centerY(), "点「${shown.take(8)}」").ok) shown else null
+    }
+
+    /** 页面上有没有这段字（或描述）。用于确认某一步真的生效，而不是发出去就算完。 */
+    fun hasText(needle: String): Boolean =
+        needle.isNotEmpty() && look().any { it.text.contains(needle) || it.desc.contains(needle) }
 
     fun hasEditor(): Boolean = look().any { it.cls.contains("EditText") }
 
@@ -631,6 +653,48 @@ class A11yExecutor(
         return JSONObject().put("nodes", arr).put("count", arr.length()).put("truncated", truncated)
     }
 
+    /**
+     * 直接让控件接收点击。
+     *
+     * 坐标点击依赖"读到的矩形"和"屏幕上真实位置"完全一致；一旦浮层偏移、
+     * 截图缩放或分辨率换算有半点出入，就会点在旁边。控件点击交给系统派发，没有这层换算。
+     * 只有控件不接受 ACTION_CLICK 时，调用方才退回合成手势。
+     */
+    private fun clickNodeBy(predicate: (Node) -> Boolean): Node? {
+        val svc = service() ?: return null
+        return onMainValue<Node?>(4000) {
+            val root = svc.rootInActiveWindow ?: return@onMainValue null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var guard = 0
+            while (queue.isNotEmpty() && guard < maxNodes) {
+                guard += 1
+                val n = queue.removeFirst()
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                val text = n.text?.toString()?.trim().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                val rid = n.viewIdResourceName.orEmpty().substringAfterLast('/')
+                val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
+                val node = Node(text, desc, rid, cls, rect, n.isClickable)
+                if (n.isVisibleToUser && rect.width() > 0 && rect.height() > 0 && predicate(node)) {
+                    // 不可点的节点往父级找一次：很多列表项自己不可点，点击动作在父容器上
+                    var target: AccessibilityNodeInfo? = n
+                    var hops = 0
+                    while (target != null && !target.isClickable && hops < 3) {
+                        target = target.parent
+                        hops += 1
+                    }
+                    if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@onMainValue node
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+            null
+        }
+    }
+
     private fun tapByMatcher(
         needle: String,
         index: Int,
@@ -642,6 +706,19 @@ class A11yExecutor(
             ?: return StepResult(false, JSONObject(), "界面读取超时", 0)
         val (nodes, _) = snapshot
         val matches = nodes.filter(predicate)
+        // 先让控件自己接这一下：performAction(CLICK) 由系统按控件真实位置派发，
+        // 不受截图缩放、浮层偏移、分辨率换算影响。合成坐标点在这些偏差下会点空。
+        clickNodeBy(predicate)?.let { hit ->
+            val shown = hit.text.ifEmpty { hit.desc }.take(10)
+            return StepResult(
+                true,
+                JSONObject().put("matched", hit.text.ifEmpty { hit.desc })
+                    .put("bounds", JSONArray().put(hit.rect.left).put(hit.rect.top)
+                        .put(hit.rect.right).put(hit.rect.bottom))
+                    .put("via", "node"),
+                null, 0
+            ).also { svcCursor?.tap(hit.rect.centerX().toFloat(), hit.rect.centerY().toFloat(), "点「$shown」") }
+        }
         if (matches.isEmpty()) {
             return StepResult(
                 false, JSONObject().put("count", nodes.size),

@@ -328,9 +328,13 @@ class HomeView(private val host: UiHost) {
         channelCard.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
         if (ch.isNotEmpty()) {
             // 只显示尾部，点按复制完整通道
-            // 通道可能挂在任意实例上，只取 topic 尾巴，不假设是哪台服务器
-            val topic = ch.substringBefore('#').substringAfterLast('/')
-            channelValue.text = "…" + topic.takeLast(8)
+            // 通道可能挂在任意实例上，只取 topic 尾巴，不假设是哪台服务器。
+            // 主机名也留一截：自动换线路时 topic 不变、只有主机变，只给 topic 尾巴会让
+            // 换线前后两张卡一模一样，看不出到底有没有换过去
+            val head = ch.substringBefore('#')
+            val host = head.substringBefore('/')
+            val topic = head.substringAfterLast('/')
+            channelValue.text = "$host/…" + topic.takeLast(6)
         }
         facts.text = state.facts
         facts.visibility = if (state.facts.isEmpty()) View.GONE else View.VISIBLE

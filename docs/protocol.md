@@ -32,6 +32,8 @@
 | `batch` | 机 → 云 | 批量回传步骤结果 |
 | `task_done` | 机 → 云 | 任务结束，带 `ok` 与 `failed_step` |
 | `ping` / `pong` | 双向 | 连通性检查，回执里带 `device_id` 与 `a11y` |
+| `takeover` | 机 → 云 | 停在敏感一步，把屏幕交给人，带 `reason` / `step_index` |
+| `resume` | 双向 | 人做完了，从 `cursor` 续上；云发的是授权，机发的是已完成 |
 
 ## 任务字段
 
@@ -168,3 +170,32 @@ python3 sandbox/ntfy_client.py "<channel>" qr --out channel-qr.png # 把通道�
 ```
 
 `run` 会先等 `ack`，等不到按 `--retries` 重发；拿到签收后再等 `task_done`。`--device` 用来限制只让某台手机执行。
+
+## 接管与敏感输入
+
+细节见 [takeover.md](takeover.md)，这里只定线格式。
+
+`takeover` 带上「停在哪一步」与「为什么停」，云端据此决定要不要等：
+
+```json
+{ "task_id": "t1a2b3c4d5e", "step_index": 3, "reason": "payment_password",
+  "pkg": "com.eg.android.AlipayGphone", "waited_ms": 0 }
+```
+
+`reason` 取值：`password`、`payment`、`otp`、`amount`、`cloud_flag`。
+
+接管期间手机端 `takenOver=true`，一律拒收新任务并回报 `busy`；恢复用：
+
+```json
+{ "task_id": "t1a2b3c4d5e", "cursor": 4, "choice": "filled" }
+```
+
+`choice` 取值 `filled`（人填了）、`skipped`（跳过这一步）、`aborted_timeout`（超时放弃）。
+
+敏感值不进通道。需要托管时用命名变量：
+
+```json
+{ "action": "input_text", "args": { "text": "{{secret:支付密码}}" } }
+```
+
+执行器在写入前替换，值只存在本机加密存储里；所有回传内容里该字段一律 `***`。
