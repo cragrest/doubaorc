@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Platform">
-  <img src="https://img.shields.io/badge/version-0.2.1-4C6FFF" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.2.2-4C6FFF" alt="Version">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
 </p>
 
@@ -26,7 +26,7 @@
 
 ## 装到手机
 
-先从 [Releases](../../releases) 拿 `doubao-remote-0.2.1.apk` 装上。系统问「未知来源」时允许一次。
+先从 [Releases](../../releases) 拿 `doubao-remote-0.2.2.apk` 装上。系统问「未知来源」时允许一次。
 
 接着开无障碍：设置 → 无障碍 → 已安装的服务 → 豆包远控。引导页第一屏会直接把你送到那个开关页，开完它自己前进。国产 ROM 还得顺手关掉电池优化、给自启动，不然会被系统悄悄掐掉。
 

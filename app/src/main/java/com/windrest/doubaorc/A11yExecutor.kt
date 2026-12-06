@@ -212,6 +212,77 @@ class A11yExecutor(
         return out
     }
 
+    // ------------------------------------------------------------ 给引导脚本的口
+
+    /** 界面快照的一行。引导脚本按文字找落点，不占用 tap_node 的下标。 */
+    data class Look(
+        val text: String,
+        val desc: String,
+        val cls: String,
+        val rect: Rect,
+        val clickable: Boolean
+    ) {
+        fun label(): String = text.ifEmpty { desc }
+    }
+
+    fun look(): List<Look> {
+        val svc = service() ?: return emptyList()
+        val snap = onMainValue<Pair<List<Node>, Boolean>>(6000) { collectNodes(svc) } ?: return emptyList()
+        return snap.first.map { Look(it.text, it.desc, it.cls, it.rect, it.clickable) }
+    }
+
+    /** 按文字或描述点一下，落点会画出来。命中返回那句文字，没命中返回 null。 */
+    fun tapLabel(vararg labels: String): String? {
+        val hit = look().firstOrNull { n ->
+            labels.any { l -> n.text.contains(l) || n.desc.contains(l) }
+        } ?: return null
+        val shown = hit.label()
+        return if (tap(hit.rect.centerX(), hit.rect.centerY(), "点「${shown.take(8)}」").ok) shown else null
+    }
+
+    fun hasEditor(): Boolean = look().any { it.cls.contains("EditText") }
+
+    /** 点输入框本身，而不是偷偷 SET_TEXT：用户看得见这一步点在哪。 */
+    fun tapEditor(): Boolean {
+        val list = look()
+        val edit = list.firstOrNull { it.cls.contains("EditText") }
+            ?: list.firstOrNull { it.clickable && (it.desc.contains("发消息") || it.text.contains("发消息")) }
+            ?: return false
+        return tap(edit.rect.centerX(), edit.rect.centerY(), "点输入框").ok
+    }
+
+    fun setFocusText(text: String): Boolean = inputText(text).ok
+
+    /** 按 0–1000 的纵向比例滑一下，用于把藏在下面的入口露出来。 */
+    fun swipeRatio(y1: Int, y2: Int, ms: Int = 320): Boolean {
+        val (w, h) = screenSize()
+        val x = w / 2
+        return swipe(x, y1 * h / 1000, x, y2 * h / 1000, ms, "滑动").ok
+    }
+
+    /**
+     * 把当前界面压成可读文本。
+     *
+     * 界面结构一变，脚本就点不到东西；与其猜，不如把当下的元素原样导出来，
+     * 交给能改脚本的一方（人或模型）去对。
+     */
+    fun probe(limit: Int = 150): String {
+        val pkg = currentPackage()
+        val rows = look().take(limit)
+        val head = "包名：${pkg.ifEmpty { "未知" }}　节点：${rows.size}\n"
+        val body = rows.joinToString("\n") { n ->
+            val bits = buildList {
+                add(n.cls.ifEmpty { "?" })
+                if (n.text.isNotEmpty()) add("text=\"${n.text.replace("\n", " ").take(40)}\"")
+                if (n.desc.isNotEmpty()) add("desc=\"${n.desc.replace("\n", " ").take(40)}\"")
+                if (n.clickable) add("clickable")
+                add("[${n.rect.left},${n.rect.top},${n.rect.right},${n.rect.bottom}]")
+            }
+            bits.joinToString(" | ")
+        }
+        return head + body
+    }
+
     private fun service(): A11yService? = A11yService.instance
 
     /** 取当前光标；服务不在时返回空实现。 */

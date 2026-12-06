@@ -5,10 +5,10 @@
 ## 产物
 
 ```
-dist/doubao-remote-0.2.1.apk
+dist/doubao-remote-0.2.2.apk
 ```
 
-应用 ID `com.windrest.doubaorc`，versionName `0.2.1`，versionCode 18，minSdk 26，targetSdk 35，release 已签名，约 4.1 MB。
+应用 ID `com.windrest.doubaorc`，versionName `0.2.2`，versionCode 19，minSdk 26，targetSdk 35，release 已签名，约 4.1 MB。
 
 ## 环境
 
@@ -53,7 +53,7 @@ RELEASE_KEY_PASSWORD=...
 ## 侧载
 
 ```bash
-adb install -r dist/doubao-remote-0.2.1.apk
+adb install -r dist/doubao-remote-0.2.2.apk
 ```
 
 装完还要手动做两步，App 不会替你完成：开关无障碍、关掉电池优化。步骤见 [安装教程.md](安装教程.md)。

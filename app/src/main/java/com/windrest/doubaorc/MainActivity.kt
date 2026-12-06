@@ -462,36 +462,50 @@ class MainActivity : Activity(), UiHost {
     /**
      * 引导第 3 步：把提示词送进豆包。
      *
-     * 先复制到剪贴板兜底，再开豆包、等它起来、把字填进输入框、点发送。
-     * 任何一步不对（豆包没装、界面结构变了、无障碍被关）都只是退回手动粘贴，
-     * 不会假装成功。
+     * 走 [OnboardRun] 的脚本：开豆包、新建对话、切工作任务、点输入框、填词、发送，
+     * 每一步都是真实手势加落点，不是一次性 SET_TEXT 糊过去。
+     * 提示词先复制到剪贴板兜底，脚本半路停下用户还能自己粘。
      */
     override fun autoSendPrompt() {
         copyConnectPrompt()
-        val pkg = "com.larus.nova"
-        val intent = packageManager.getLaunchIntentForPackage(pkg)
-        if (intent == null) {
-            note("没找到豆包，提示词已复制，手动粘贴即可")
-            return
-        }
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        val svc = A11yService.instance
-        if (svc == null) {
-            note("提示词已复制，粘贴到豆包就行")
+        if (A11yService.instance == null) {
+            note("没开无障碍，提示词已复制，手动粘贴即可")
             return
         }
         val ch = channelText()
         if (ch.isEmpty()) return
         val text = PromptText.connect(ch, deviceId())
-        Handler(Looper.getMainLooper()).postDelayed({
-            val filled = svc.fillActiveEditor(text)
-            note(if (filled) "已填好，正在发送" else "没找到输入框，提示词已复制")
-            if (filled) {
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if (!svc.clickByLabel("发送", "Send")) note("没找到发送按钮，手动点一下")
-                }, 700)
+        OnboardRun.run(
+            this, text,
+            step = { s -> runOnUiThread { note("正在：$s") } },
+            done = { msg -> runOnUiThread { note(msg) } }
+        )
+    }
+
+    /**
+     * 把当前界面元素复制出来。
+     *
+     * 界面改版时脚本会点空，与其靠截图猜，不如让用户把这段贴回来，照着改措辞。
+     */
+    override fun probeUi() {
+        if (A11yService.instance == null) {
+            note("先开无障碍，才能读界面")
+            return
+        }
+        note("正在读界面…")
+        Thread {
+            val dump = runCatching { A11yExecutor(this).probe() }.getOrDefault("")
+            if (dump.isEmpty()) {
+                runOnUiThread { note("没读到界面元素") }
+                return@Thread
             }
-        }, 1800)
+            runCatching { java.io.File(cacheDir, "ui-probe.txt").writeText(dump) }
+            runOnUiThread {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("doubaorc", dump))
+                note("界面元素已复制（${dump.lines().size} 行），贴给豆包即可")
+            }
+        }.start()
     }
 
     override fun openAdbGuide() {

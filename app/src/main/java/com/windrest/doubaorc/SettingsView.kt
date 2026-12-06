@@ -93,6 +93,27 @@ class SettingsView(private val host: UiHost) {
     private lateinit var adbValue: TextView
     private lateinit var dataList: LinearLayout
 
+    /**
+     * 左上角按钮显示当前页标题。
+     *
+     * 用一张表而不是 when 的 else 兜底：以前漏了「安全」，就直接显成「设置」，
+     * 加新页时也不会再悄悄错一次。
+     */
+    private val pageTitles = mapOf(
+        LIST to "设置",
+        DISPLAY to "显示与反馈",
+        CONNECT to "连接与通道",
+        MODE to "执行方式",
+        KEEP to "保活与自检",
+        ADV to "高级与诊断",
+        ABOUT to "关于",
+        HISTORY to "任务记录",
+        PRESETS to "场景预设",
+        SECURITY to "安全"
+    )
+
+    private fun titleOf(id: Int): String = pageTitles[id] ?: "设置"
+
     private val pages = HashMap<Int, LinearLayout>()
 
     val root: LinearLayout = ui.page().apply {
@@ -605,6 +626,14 @@ class SettingsView(private val host: UiHost) {
                 icon = Ui.Ico.LINK,
                 chevron = true
             ) { host.openAdbGuide() })
+            addView(ui.divider())
+            addView(ui.row(
+                "导出界面元素",
+                "脚本点空时，把它贴给豆包改措辞",
+                value = "复制",
+                icon = Ui.Ico.CODE,
+                chevron = false
+            ) { host.probeUi() })
             adbNote = ui.caption("").apply { setPadding(0, ui.dp(Space.S), 0, 0) }
             addView(adbNote)
         })
@@ -696,18 +725,6 @@ class SettingsView(private val host: UiHost) {
         )
     }
 
-    /** 左上角按钮显示当前页标题。 */
-    private fun titleOf(id: Int): String = when (id) {
-        DISPLAY -> "显示与反馈"
-        CONNECT -> "连接与通道"
-        MODE -> "执行方式"
-        KEEP -> "保活与自检"
-        ADV -> "高级与诊断"
-        ABOUT -> "关于"
-        HISTORY -> "任务记录"
-        PRESETS -> "场景预设"
-        else -> "设置"
-    }
 
     /** 打开二级页；渲染测试也走这条路径。 */
     fun openPage(target: Int) {
@@ -818,15 +835,17 @@ class SettingsView(private val host: UiHost) {
         batteryValue.setTextColor(if (host.batteryLabel() == "未优化") p.ok else p.warn)
         bootValue.text = if (Config.autostart(ui.ctx)) "已允许" else "未允许"
         bootValue.setTextColor(if (Config.autostart(ui.ctx)) p.ok else p.warn)
-        shizukuValue.text = when {
-            ShellBridge.shizukuGranted() -> "已授权"
-            ShellBridge.shizukuAvailable() -> "待授权"
-            else -> "未安装"
+        shizukuValue.text = when (ShellBridge.shizukuState()) {
+            ShellBridge.ShizukuState.GRANTED -> "已授权"
+            ShellBridge.ShizukuState.DENIED -> "未授权（服务在跑）"
+            ShellBridge.ShizukuState.STOPPED -> "已安装，未启动"
+            ShellBridge.ShizukuState.ABSENT -> "未安装"
         }
         shizukuValue.setTextColor(if (ShellBridge.shizukuGranted()) p.ok else p.muted)
-        rootValue.text = when {
-            ShellBridge.hasRoot() -> "已授权"
-            else -> "未授权"
+        rootValue.text = when (ShellBridge.rootState()) {
+            ShellBridge.RootState.GRANTED -> "已授权"
+            ShellBridge.RootState.DENIED -> "有管理程序，未授权"
+            ShellBridge.RootState.ABSENT -> "没有 root"
         }
         rootValue.setTextColor(if (ShellBridge.hasRoot()) p.ok else p.muted)
 

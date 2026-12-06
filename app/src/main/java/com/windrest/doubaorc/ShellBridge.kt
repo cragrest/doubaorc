@@ -29,6 +29,20 @@ object ShellBridge {
     private const val OVERLAY_KEY = "overlay_display_devices"
     private const val SPEC = "1080x1920/320"
 
+    private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
+
+    private val ROOT_PKGS = listOf(
+        "com.topjohnwu.magisk",   // Magisk
+        "me.weishu.kernelsu",     // KernelSU
+        "me.bmax.apatch",         // APatch
+        "com.kingroot.kinguser"
+    )
+
+    private val SU_PATHS = listOf(
+        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/system/sbin/su",
+        "/su/bin/su", "/debug_ramdisk/su", "/data/adb/ksu/bin/su"
+    )
+
     private var appContext: Context? = null
 
     fun attach(ctx: Context) {
@@ -71,11 +85,52 @@ object ShellBridge {
         shizukuAvailable() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
+    /**
+     * Shizuku 的四种状态。
+     *
+     * 「装了没启动」和「没装」对用户是两件事：前者点一下图标就能救回来，
+     * 后者得先去下载。以前这两种都落进"未安装"，等于把人指错方向。
+     */
+    enum class ShizukuState { GRANTED, DENIED, STOPPED, ABSENT }
+
+    fun shizukuState(): ShizukuState = when {
+        shizukuGranted() -> ShizukuState.GRANTED
+        shizukuAvailable() -> ShizukuState.DENIED
+        installed(SHIZUKU_PKG) -> ShizukuState.STOPPED
+        else -> ShizukuState.ABSENT
+    }
+
+    /**
+     * root 的三种状态：已授权、装了管理程序但没给权限、压根没有。
+     *
+     * 没装 Magisk 却说"未授权"会让用户跑去翻授权列表；先看 su 二进制与管理程序包名，
+     * 两者都没有就是"没有"，不该提授权。
+     */
+    enum class RootState { GRANTED, DENIED, ABSENT }
+
+    fun rootState(): RootState = when {
+        hasRoot() -> RootState.GRANTED
+        suBinaryExists() || installed(ROOT_PKGS.firstOrNull { installed(it) } ?: "") -> RootState.DENIED
+        else -> RootState.ABSENT
+    }
+
+    private fun installed(pkg: String): Boolean {
+        if (pkg.isEmpty()) return false
+        val c = ctx() ?: return false
+        return runCatching {
+            c.packageManager.getPackageInfo(pkg, 0) != null
+        }.getOrDefault(false)
+    }
+
+    /** su 可能来自 Magisk、KernelSU 或 APatch，路径不止一个；stat 比 exec 便宜也不会弹授权框。 */
+    private fun suBinaryExists(): Boolean = SU_PATHS.any { runCatching { java.io.File(it).exists() }.getOrDefault(false) }
+
     /** 当前可用的最高权限，供界面显示。 */
     fun levelText(): String = when {
         hasRoot() -> "Root"
         shizukuGranted() -> "Shizuku（shell）"
-        shizukuAvailable() -> "Shizuku 已安装，未授权"
+        shizukuState() == ShizukuState.STOPPED -> "Shizuku 已安装，未启动"
+        shizukuAvailable() -> "Shizuku 运行中，未授权"
         else -> "仅普通权限"
     }
 

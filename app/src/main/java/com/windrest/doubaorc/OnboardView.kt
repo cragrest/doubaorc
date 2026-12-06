@@ -214,8 +214,8 @@ class OnboardView(private val host: UiHost) {
                 path.visibility = View.GONE
                 channelBox.visibility = View.VISIBLE
                 channelLine.text = host.channelText()
-                primary.text = "帮我打开豆包并填好"
-                tip.text = "没有收到回复？先确认发的是工作任务模式，不是普通聊天。"
+                primary.text = "替我走一遍"
+                tip.text = "点下去它会自己开豆包、新建对话、切工作任务、填词、发送，你会看到落点。中途卡住会把界面元素复制出来。"
                 foot.text = "绑定成功后这一页会自己前进；也可以直接跳过。"
             }
             else -> {
