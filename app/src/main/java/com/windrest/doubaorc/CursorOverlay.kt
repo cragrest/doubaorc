@@ -6,7 +6,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.RectF
@@ -118,11 +117,13 @@ class CursorOverlay(private val service: AccessibilityService) {
             textSize = 11f * resources.displayMetrics.scaledDensity
             typeface = Typeface.DEFAULT_BOLD
         }
-        private val trailPath = Path()
         private val hudRect = RectF()
 
         private val pos = PointF(-1000f, -1000f)
         private val trail = ArrayList<PointF>(32)
+        private val dragFrom = PointF(-1000f, -1000f)
+        private var dragOn = false
+        private var dragAlpha = 0f
         private var rippleR = 0f
         private var rippleAlpha = 0f
         private var pressScale = 1f
@@ -203,10 +204,10 @@ class CursorOverlay(private val service: AccessibilityService) {
             anim.start()
         }
 
-        /** 按下：点收缩一次并放一圈涟漪。 */
+        /** 按下：点先缩到 0.55 再弹回，配一圈涟漪。幅度小到看不见就等于没反馈。 */
         fun press(x: Float, y: Float) {
-            val s = ValueAnimator.ofFloat(1f, 0.72f, 1f)
-            s.duration = 180
+            val s = ValueAnimator.ofFloat(1f, 0.55f, 1f)
+            s.duration = 220
             s.addUpdateListener {
                 pressScale = it.animatedValue as Float
                 dirty(x, y, 40f * d)
@@ -244,6 +245,9 @@ class CursorOverlay(private val service: AccessibilityService) {
             }
             moveTo(x1, y1, null, false) {
                 trail.clear()
+                dragFrom.set(x1, y1)
+                dragAlpha = 0.9f
+                dragOn = true
                 val ms = durationMs.toLong().coerceIn(90L, 700L)
                 val anim = ValueAnimator.ofFloat(0f, 1f)
                 anim.duration = ms
@@ -254,24 +258,24 @@ class CursorOverlay(private val service: AccessibilityService) {
                     val ny = y1 + (y2 - y1) * t
                     dirty(pos.x, pos.y, 46f * d)
                     pos.set(nx, ny)
-                    pushTrail(nx, ny, 26)
                     invalidate()
                 }
                 anim.addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(a: android.animation.Animator) {
                         press(x2, y2)
-                        fadeTrail()
+                        fadeDrag()
                     }
                 })
                 anim.start()
             }
         }
 
-        private fun fadeTrail() {
+        private fun fadeDrag() {
             ValueAnimator.ofFloat(1f, 0f).apply {
-                duration = 300
+                duration = 320
                 addUpdateListener {
-                    if (it.animatedFraction <= 0.02f) trail.clear()
+                    dragAlpha = it.animatedValue as Float
+                    if (it.animatedFraction >= 0.99f) dragOn = false
                     invalidate()
                 }
                 start()
@@ -323,28 +327,22 @@ class CursorOverlay(private val service: AccessibilityService) {
 
             val am = idleAlpha
 
-            // 拖影：同一条 Path 描两遍（柔光 + 芯），避免逐段 drawLine
-            if (trail.size > 1) {
-                trailPath.reset()
-                var minX = Float.MAX_VALUE
-                var minY = Float.MAX_VALUE
-                var maxX = -Float.MAX_VALUE
-                var maxY = -Float.MAX_VALUE
-                for ((i, p) in trail.withIndex()) {
-                    if (i == 0) trailPath.moveTo(p.x, p.y) else trailPath.lineTo(p.x, p.y)
-                    if (p.x < minX) minX = p.x
-                    if (p.x > maxX) maxX = p.x
-                    if (p.y < minY) minY = p.y
-                    if (p.y > maxY) maxY = p.y
-                }
-                trailPaint.strokeWidth = 3.2f * d
-                trailPaint.alpha = (am * 0.30f * 255).toInt()
-                canvas.drawPath(trailPath, trailPaint)
-                trailPaint.strokeWidth = 1.6f * d
-                trailPaint.alpha = (am * 0.55f * 255).toInt()
-                canvas.drawPath(trailPath, trailPaint)
-                invalidate((minX - 8f * d).toInt(), (minY - 8f * d).toInt(),
-                    (maxX + 8f * d).toInt(), (maxY + 8f * d).toInt())
+            // 拖影：一条直线，起点到当前落点。点序列连出来会呈锯齿，屏幕上像碎屑。
+            val lineFrom = when {
+                dragOn -> dragFrom
+                trail.size > 1 -> trail.first()
+                else -> null
+            }
+            if (lineFrom != null) {
+                val alpha = if (dragOn) dragAlpha else am * 0.55f
+                trailPaint.color = Color.parseColor("#4C6FFF")
+                trailPaint.strokeCap = Paint.Cap.ROUND
+                trailPaint.strokeWidth = 7f * d
+                trailPaint.alpha = (alpha * 0.18f * 255).toInt()
+                canvas.drawLine(lineFrom.x, lineFrom.y, pos.x, pos.y, trailPaint)
+                trailPaint.strokeWidth = 2.4f * d
+                trailPaint.alpha = (alpha * 0.75f * 255).toInt()
+                canvas.drawLine(lineFrom.x, lineFrom.y, pos.x, pos.y, trailPaint)
             }
 
             // 涟漪

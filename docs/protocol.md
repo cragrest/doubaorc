@@ -55,24 +55,27 @@
 
 | action | 参数 | 说明 |
 |---|---|---|
-| `tap` | `{x, y}` | 点坐标，用节点返回的 `center` 最稳 |
+| `tap` | `{x, y, space?}` | 点坐标。`space: "px"`（默认）是屏幕像素，`norm` 是 0–1000 相对值 |
+| `tap_node` | `{index}` | 点上一次 `ui_dump` 里第 `index` 个节点的中心，不经过坐标换算 |
 | `swipe` | `{x1, y1, x2, y2, ms?}` | 滑动 |
 | `key` | `{code}` | 仅 `KEYCODE_BACK`、`HOME`、`APP_SWITCH`、`NOTIFICATION` |
 | `input_text` | `{text}` | 输入文字，setText 优先，失败退剪贴板粘贴 |
 | `tap_text` | `{text, index?}` | 按可见文字点 |
 | `tap_id` | `{resource_id}` | 按控件 id 点，字段名是 `resource_id` |
-| `ui_dump` | `{}` | 读当前界面控件树 |
+| `ui_dump` | `{filter?, limit?}` | 读界面控件树。`filter:"clickable"` 只回可点节点，`limit` 截断数量 |
 | `wait_until` | `{text?, id?, timeout_ms?}` | 等界面到位，兼作最终状态断言 |
 | `wait` | `{ms}` | 盲等，能不用就不用 |
 | `open_app` | `{package}` | 按包名启动 |
 | `open_url` | `{url}` | 打开链接 |
-| `screenshot` | `{}` | 截图，base64 走分片传输 |
+| `screenshot` | `{quality?, scale?}` | 截图，base64 走分片。`quality` 30–95，`scale` 0.2–1 |
 | `noop` | `{}` | 空操作，用于保持任务时序 |
 | `diag` | `{}` | 诊断：连接状态、重连次数、最后错误、无障碍是否在位 |
 
 参数在 `A11yExecutor` 里逐项校验，缺字段直接判该步失败并说明缺哪个，不会带着半个参数去执行。
 
-定位优先级是 `tap_id` 大于 `tap_text` 大于坐标。用坐标时必须取 `ui_dump` 返回的 `center`，按屏幕比例估出来的点会随系统栏和刘海偏移。
+定位优先级是 `tap_id` 大于 `tap_text` 大于 `tap_node` 大于坐标。用坐标时取 `ui_dump` 返回的 `center`；如果是按截图比例估的，必须写 `space: "norm"`，否则会被当成像素坐标而点飞（超出屏幕时执行器会直接报错并回传真实分辨率）。
+
+`tap_node` 依赖最近一次 `ui_dump`：没读过屏就调用会失败，读过之后界面已经变了也会点到旧位置，所以它适合"刚看完就点"，不要隔几步再用。
 
 ## 步骤返回
 
@@ -103,6 +106,19 @@ ntfy 单条正文上限 4096 字节。信封本身也要占位置，所以正文
 
 超出的回执按 `part` / `total` 切片发送，接收端按顺序拼回。缺任何一片就等于没收到：`ntfy_client.py` 会把不完整的回执报成失败，而不是拿半截数据去猜。
 
+## 多端点
+
+协议不变，换的是运营方。同一组 `topic` 与 `key` 在任意 ntfy 实例上都成立，所以断线或额度用尽时只要换 base url：
+
+| 用途 | 地址 |
+|---|---|
+| 默认 | `ntfy.sh` |
+| 备用 | `ntfy.envs.net`、`ntfy.adminforge.de` |
+
+手机端「设置 → 连接与通道 → 自动换线路」默认开着：订阅时连不上就换下一台，回执发不出去也换下一台；关掉后只走用户填的那一台。命令行默认同样按顺序试，`--no-route` 可以关掉。
+
+端点之间不做消息合并，同一 `task_id` 在两端重复出现时手机只执行一次。
+
 ## 客户端命令
 
 仓库里的 `sandbox/ntfy_client.py` 只用 Python 标准库，不走 pip：
@@ -112,6 +128,7 @@ python3 sandbox/ntfy_client.py "<channel>" doctor                  # 体检
 python3 sandbox/ntfy_client.py "<channel>" send "目标" '<steps>'    # 只发，打印 task_id
 python3 sandbox/ntfy_client.py "<channel>" run  "目标" '<steps>'    # 发并等到结果
 python3 sandbox/ntfy_client.py "<channel>" listen --timeout 90     # 只收结果
+python3 sandbox/ntfy_client.py "<channel>" qr --out channel-qr.png # 把通道画成二维码
 ```
 
 `run` 会先等 `ack`，等不到按 `--retries` 重发；拿到签收后再等 `task_done`。`--device` 用来限制只让某台手机执行。

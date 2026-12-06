@@ -178,6 +178,31 @@ class MainActivity : Activity(), UiHost {
 
     override fun openSettings() = showPage(PAGE_SETTINGS)
 
+    override fun openScan() {
+        try {
+            startActivityForResult(Intent(this, ScanActivity::class.java), REQ_SCAN)
+        } catch (t: Throwable) {
+            note("打不开扫一扫：${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 扫到的通道直接落库并重连。
+     *
+     * 扫码替代的是"把提示词粘给豆包"这一步：格式固定，扫进来就能用，不需要再复制一段话。
+     */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SCAN || resultCode != RESULT_OK) return
+        val raw = data?.getStringExtra(ScanActivity.EXTRA_TEXT).orEmpty()
+        if (raw.isEmpty()) return
+        applyChannelPaste(raw)
+        if (Config.ntfyTopic(this).isNotEmpty()) {
+            useChannel()
+            showPage(PAGE_HOME)
+        }
+    }
+
     override fun goHome() = showPage(PAGE_HOME)
 
     private fun reduceMotion(): Boolean =
@@ -832,5 +857,6 @@ class MainActivity : Activity(), UiHost {
         const val PAGE_HOME = 1
         const val PAGE_SETTINGS = 2
         const val REQ_SHIZUKU = 1001
+        private const val REQ_SCAN = 73
     }
 }

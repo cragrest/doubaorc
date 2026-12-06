@@ -47,8 +47,12 @@ class A11yExecutor(
 
     private val main = Handler(Looper.getMainLooper())
 
+    /** 上一次 ui_dump 的节点，tap_node 按这里的下标取位置。 */
+    @Volatile
+    private var lastNodes: List<Node> = emptyList()
+
     fun supportedActions(): List<String> = listOf(
-        "tap", "swipe", "key", "input_text", "ui_dump", "tap_text",
+        "tap", "tap_node", "swipe", "key", "input_text", "ui_dump", "tap_text",
         "tap_id", "screenshot", "open_app", "open_url", "wait", "wait_until", "noop"
     )
 
@@ -56,14 +60,15 @@ class A11yExecutor(
      * 每个动作的合法参数名。缺参数时原样回给对方，避免调用方靠猜字段名试错。
      */
     private fun schemaOf(action: String): String = when (action) {
-        "tap" -> "{x:int, y:int}"
+        "tap" -> "{x:int, y:int, space:\"px|norm\" 可选}"
+        "tap_node" -> "{index:int，取上一次 ui_dump 的 i}"
         "swipe" -> "{x1,y1,x2,y2:int, ms:int 可选}"
         "key" -> "{code:\"KEYCODE_BACK|HOME|APP_SWITCH|NOTIFICATION\"}"
         "input_text" -> "{text:string}"
         "ui_dump" -> "{}"
         "tap_text" -> "{text:string, index:int 可选}"
         "tap_id" -> "{resource_id:string}"
-        "screenshot" -> "{}"
+        "screenshot" -> "{quality:int 30-95 可选, scale:0.2-1 可选}"
         "open_app" -> "{package:string, 如 com.android.settings}"
         "open_url" -> "{url:string}"
         "wait" -> "{ms:int}"
@@ -74,6 +79,7 @@ class A11yExecutor(
 
     private fun validate(action: String, args: JSONObject): String? = when (action) {
         "tap" -> if (!args.has("x") || !args.has("y")) "缺少 x 或 y" else null
+        "tap_node" -> if (!args.has("index")) "缺少 index" else null
         "swipe" -> if (!args.has("x1") || !args.has("y1") ||
             !args.has("x2") || !args.has("y2")) "缺少 x1/y1/x2/y2" else null
         "input_text" -> if (args.optString("text").isEmpty()) "text 不能为空" else null
@@ -125,7 +131,8 @@ class A11yExecutor(
                 StepResult(true, JSONObject().put("waited_ms", ms), null, 0)
             }
             // 这四个动作自带"主线程发起、调用线程等待"，再包 runOnMain 会死锁
-            "tap" -> tap(args.getInt("x"), args.getInt("y"))
+            "tap" -> tapResolved(args.getInt("x"), args.getInt("y"), args.optString("space", "px"))
+            "tap_node" -> tapNode(args.optInt("index", -1))
             "swipe" -> swipe(
                 args.getInt("x1"), args.getInt("y1"),
                 args.getInt("x2"), args.getInt("y2"),
@@ -134,7 +141,7 @@ class A11yExecutor(
             "key" -> runOnMain(timeoutMs) { key(args.optString("code", "KEYCODE_BACK")) }
             "input_text" -> runOnMain(timeoutMs) { inputText(args.optString("text", "")) }
             "ui_dump" -> {
-                val d = dumpNodes()
+                val d = dumpNodes(args.optString("filter", ""), args.optInt("limit", 0))
                 if (d.has("error")) StepResult(false, d, d.optString("error"), 0)
                 else StepResult(true, d, null, 0)
             }
@@ -151,7 +158,10 @@ class A11yExecutor(
             "tap_id" -> tapByMatcher(args.optString("resource_id", ""), 0) { n ->
                 n.id == args.optString("resource_id", "")
             }
-            "screenshot" -> screenshot()
+            "screenshot" -> screenshot(
+                args.optInt("quality", 85),
+                args.optDouble("scale", 1.0).toFloat().coerceIn(0.2f, 1f)
+            )
             "open_app" -> runOnMain(timeoutMs) { openApp(args.optString("package", "")) }
             "open_url" -> runOnMain(timeoutMs) { openUrl(args.optString("url", "")) }
             "shell" -> StepResult(
@@ -236,6 +246,58 @@ class A11yExecutor(
 
     // ------------------------------------------------------------ 触控
 
+    /**
+     * 坐标可能来自两处：节点树（屏幕像素）或看截图估的（0–1000 相对值）。
+     * 两者差一个数量级，混用会点飞，所以要求显式声明 space，并按屏幕尺寸换算。
+     */
+    private fun tapResolved(x: Int, y: Int, space: String): StepResult {
+        if (space != "norm") {
+            val (w, h) = screenSize()
+            if (x !in 0..w || y !in 0..h) {
+                return StepResult(
+                    false,
+                    JSONObject().put("x", x).put("y", y).put("screen", JSONArray().put(w).put(h)),
+                    "坐标超出屏幕 ${w}x$h；若来自截图比例，请用 space=\"norm\"（0–1000）",
+                    0
+                )
+            }
+            return tap(x, y)
+        }
+        val (w, h) = screenSize()
+        val px = (x / 1000f * w).toInt()
+        val py = (y / 1000f * h).toInt()
+        val r = tap(px, py)
+        return r.copy(detail = r.detail.put("norm", JSONArray().put(x).put(y)))
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = ctx.resources.displayMetrics
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+        val b = android.graphics.Rect()
+        wm?.defaultDisplay?.getRectSize(b)
+        val w = if (b.width() > 0) b.width() else dm.widthPixels
+        val h = if (b.height() > 0) b.height() else dm.heightPixels
+        return w to h
+    }
+
+    /** 按上一次 ui_dump 的下标点击，位置取节点自身中心，不经过坐标换算。 */
+    private fun tapNode(index: Int): StepResult {
+        val nodes = lastNodes
+        if (nodes.isEmpty()) {
+            return StepResult(false, JSONObject(), "还没有界面快照，先 ui_dump", 0)
+        }
+        val n = nodes.getOrNull(index)
+            ?: return StepResult(
+                false,
+                JSONObject().put("count", nodes.size),
+                "index 越界：上次快照只有 ${nodes.size} 个节点",
+                0
+            )
+        val shown = n.text.ifEmpty { n.desc }.take(12)
+        if (!n.rect.isEmpty) return tap(n.rect.centerX(), n.rect.centerY(), "点「$shown」")
+        return StepResult(false, JSONObject(), "该节点没有边界，改用 tap_text 或 tap_id", 0)
+    }
+
     private fun tap(x: Int, y: Int, label: String = "点击"): StepResult {
         val svc = service()
         if (svc == null) {
@@ -246,8 +308,12 @@ class A11yExecutor(
         }
         // 先画落点再点击，让用户看到动作落在哪
         svcCursor?.tap(x.toFloat(), y.toFloat(), label)
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        // 路径必须有两个点：零长度路径在部分 ROM 上被判为无效手势，点击会静默丢失
+        val path = Path().apply {
+            moveTo(x.toFloat(), y.toFloat())
+            lineTo(x + 0.6f, y + 0.6f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 80)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val ok = dispatchAsync(svc, gesture, 1600)
         if (ok) buzz()
@@ -459,7 +525,7 @@ class A11yExecutor(
         return Pair(out, truncated)
     }
 
-    private fun dumpNodes(): JSONObject {
+    private fun dumpNodes(filter: String = "", limit: Int = 0): JSONObject {
         val svc = service() ?: return JSONObject()
             .put("nodes", JSONArray()).put("count", 0).put("truncated", false)
             .put("error", "无障碍服务未启用")
@@ -468,7 +534,13 @@ class A11yExecutor(
             ?: return JSONObject()
                 .put("nodes", JSONArray()).put("count", 0).put("truncated", false)
                 .put("error", "界面读取超时")
-        val (nodes, truncated) = snapshot
+        var (nodes, truncated) = snapshot
+        if (filter == "clickable") nodes = nodes.filter { it.clickable }
+        if (limit > 0 && nodes.size > limit) {
+            nodes = nodes.take(limit)
+            truncated = true
+        }
+        lastNodes = nodes
         val arr = JSONArray()
         nodes.forEachIndexed { i, n ->
             arr.put(
@@ -546,7 +618,11 @@ class A11yExecutor(
 
     // ------------------------------------------------------------ 截图
 
-    private fun screenshot(): StepResult {
+    /**
+     * 截图。quality 与 scale 用来换速度：视觉模型吃掉一张 1080p PNG 的开销，
+     * 往往比"看不清一个像素"代价大得多，所以默认允许降低清晰度。
+     */
+    private fun screenshot(quality: Int = 85, scale: Float = 1f): StepResult {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return StepResult(false, JSONObject(), "截图需要 Android 11+（API 30）", 0)
         }
@@ -559,9 +635,19 @@ class A11yExecutor(
         val callback = object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                 try {
-                    val bmp = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                    val raw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                    val bmp = if (scale < 0.99f && raw != null) {
+                        Bitmap.createScaledBitmap(
+                            raw,
+                            (raw.width * scale).toInt().coerceAtLeast(1),
+                            (raw.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else {
+                        raw
+                    }
                     val baos = ByteArrayOutputStream()
-                    bmp?.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                    bmp?.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), baos)
                     b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                 } catch (t: Throwable) {
                     failure = t.message

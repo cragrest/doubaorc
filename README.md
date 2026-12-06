@@ -30,7 +30,7 @@
 
 接着开无障碍：设置 → 无障碍 → 已安装的服务 → 豆包远控。引导页第一屏会直接把你送到那个开关页，开完它自己前进。国产 ROM 还得顺手关掉电池优化、给自启动，不然会被系统悄悄掐掉。
 
-最后回主页，点那张「还没接上」的卡。它生成一条通道，同时把安装提示词复制好：
+最后回主页，点那张「还没接上」的卡。它生成一条通道，同时把安装提示词复制好。也可以反过来：让 AI 生成一张通道二维码，点主页右上角的扫一扫直接扫进来。
 
 ```
 ntfy.sh/rc3f8a2b1c9d4e5f#<key>
@@ -44,7 +44,7 @@ ntfy.sh/rc3f8a2b1c9d4e5f#<key>
 
 ## 能做什么
 
-- 点击、滑动、输入。定位可以给坐标、可见文字或控件 id，输入优先 setText，失败退剪贴板。
+- 点击、滑动、输入。定位可以给坐标、可见文字、控件 id，或者直接给上一次读屏的节点序号 `tap_node`，不会因为坐标换算错位。
 - 读屏。控件树每条带 text、desc、id、clickable、bounds、center，按字符预算裁切。
 - `wait_until` 等界面到位，兼作「这步成没成」的断言。
 - 按包名切 App，按 URL 开链接。
@@ -53,6 +53,7 @@ ntfy.sh/rc3f8a2b1c9d4e5f#<key>
 - 点击前把落点画在屏幕上：滑行、拖尾、按下涟漪、动作标签。
 - 主页「最近一次」可展开回看每一步，本机留最近 20 条。
 - 经 Shizuku 或 root 打开系统模拟副屏，AI 在副屏干活，主屏照常用。
+- 三条公共通道并联：默认那台不通或额度用完会自动换下一台，也能关掉只走自己填的。
 
 动作表、消息类型、返回结构在 [docs/protocol.md](docs/protocol.md)。
 
@@ -79,7 +80,7 @@ ntfy.sh/rc3f8a2b1c9d4e5f#<key>
 
 ## 文档
 
-[安装教程.md](安装教程.md) · [一键部署提示词.md](一键部署提示词.md) · [docs/protocol.md](docs/protocol.md) · [docs/virtual-display.md](docs/virtual-display.md) · [BUILD.md](BUILD.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+[安装教程.md](安装教程.md) · [一键部署提示词.md](一键部署提示词.md) · [docs/protocol.md](docs/protocol.md) · [docs/speed.md](docs/speed.md) · [docs/virtual-display.md](docs/virtual-display.md) · [BUILD.md](BUILD.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 

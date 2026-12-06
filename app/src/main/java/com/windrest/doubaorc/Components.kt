@@ -112,7 +112,8 @@ class Ui(val ctx: android.content.Context) {
         // 暂停/继续、任务历史、场景预设、镜像、投屏、最近任务、通知
         PAUSE("ic_pause"), PLAY("ic_play"), HISTORY("ic_history"),
         PRESET("ic_preset"), MIRROR("ic_mirror"), CAST("ic_cast"),
-        RECENT("ic_recent"), NOTIFICATION("ic_notification")
+        RECENT("ic_recent"), NOTIFICATION("ic_notification"),
+        SCAN("ic_scan")
     }
 
     fun ico(icon: Ico, sizeDp: Int = 20, tint: Int = p.muted): ImageView = ImageView(ctx).apply {

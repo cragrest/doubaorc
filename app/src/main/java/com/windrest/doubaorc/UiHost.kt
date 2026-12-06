@@ -45,6 +45,8 @@ interface UiHost {
     fun newPreset()
 
     // ---- 通道
+    /** 打开扫一扫，扫到的通道由 Activity 写回配置。 */
+    fun openScan()
     fun genChannel()
     fun useChannel()
     fun applyChannelPaste(raw: String)

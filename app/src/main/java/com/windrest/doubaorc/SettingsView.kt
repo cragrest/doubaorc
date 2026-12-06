@@ -305,6 +305,15 @@ class SettingsView(private val host: UiHost) {
                 minimumWidth = 0
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
             }
+            // 多路默认开：一台实例挂掉或额度用完时自己换下一台，用户不必知道换了
+            addView(ui.switchRow(
+                "自动换线路",
+                "一台不通或额度用完，自动换下一台",
+                ui.toggle().apply {
+                    setCheckedSilently(Config.autoRoute(ui.ctx))
+                    onUserToggle = { on -> Config.setAutoRoute(ui.ctx, on) }
+                }
+            ))
             pasteToggle = ui.disclosure("手动粘贴", p.body) { open ->
                 ui.reveal(pasteBox, open)
             }.apply {

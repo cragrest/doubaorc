@@ -62,6 +62,7 @@ class HomeView(private val host: UiHost) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(ui.headline("豆包远控"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.iconButton(Ui.Ico.SCAN) { host.openScan() })
             addView(ui.iconButton(Ui.Ico.SETTINGS) { host.openSettings() })
         })
 

@@ -148,6 +148,15 @@ class BridgeService : Service() {
     private var ws: WebSocket? = null
     private var thread: Thread? = null
 
+    /** 当前正在连的端点下标，失败后前进一格。 */
+    @Volatile
+    private var serverIdx = 0
+
+    private fun currentServer(): String {
+        val list = Config.endpoints(this)
+        return list[serverIdx % list.size]
+    }
+
     @Volatile private var running = false
     @Volatile private var cancelFlag = false
     @Volatile private var statusText = "未启动"
@@ -276,7 +285,7 @@ class BridgeService : Service() {
         var since = ""
 
         while (running) {
-            val server = Config.ntfyServer(this).trimEnd('/')
+            val server = currentServer().trimEnd('/')
             val topic = Config.ntfyTopic(this)
             val key = Config.ntfyKey(this)
             if (topic.isEmpty()) {
@@ -372,6 +381,9 @@ class BridgeService : Service() {
             } catch (t: Throwable) {
                 lastError = "${t.javaClass.simpleName}: ${t.message ?: ""}".take(120)
                 if (running) updateStatus("通道断开: ${t.message ?: t.javaClass.simpleName}")
+                // 自动多路：这一台连不上就换下一台，不打断用户
+                val all = Config.endpoints(this)
+                if (all.size > 1) serverIdx = (serverIdx + 1) % all.size
             }
 
             if (!running) break
@@ -761,7 +773,7 @@ class BridgeService : Service() {
             lastFlush = System.currentTimeMillis()
 
             if (env.length <= MAX_BODY) {
-                publish(Config.ntfyServer(ctx), Config.replyTopic(ctx), env)
+                publish(currentServer(), Config.replyTopic(ctx), env)
             } else {
                 // 分片：单张截图的 base64 就会超出 4096 字节。整条 payload 切成若干块，
                 // 接收端按 part 拼回，拼不齐视为未送达，不给出半张图。
@@ -786,7 +798,7 @@ class BridgeService : Service() {
                         sentAll = false
                         break
                     }
-                    publish(Config.ntfyServer(ctx), Config.replyTopic(ctx), env)
+                    publish(currentServer(), Config.replyTopic(ctx), env)
                     part += 1
                 }
                 if (sentAll) {
@@ -817,7 +829,7 @@ class BridgeService : Service() {
                     .put("results", slim)
                 val slimEnv = NtfyCodec.envelope("batch", taskId, seq, slimPayload, Config.ntfyKey(ctx))
                 seq += 1
-                publish(Config.ntfyServer(ctx), Config.replyTopic(ctx), slimEnv)
+                publish(currentServer(), Config.replyTopic(ctx), slimEnv)
             }
         }
 
@@ -829,7 +841,7 @@ class BridgeService : Service() {
             failedStep?.let { payload.put("failed_step", it) }
             if (cancelled) payload.put("cancelled", true)
             val env = NtfyCodec.envelope("task_done", taskId, 999, payload, Config.ntfyKey(ctx))
-            publish(Config.ntfyServer(ctx), Config.replyTopic(ctx), env)
+            publish(currentServer(), Config.replyTopic(ctx), env)
         }
     }
 
@@ -843,7 +855,7 @@ class BridgeService : Service() {
             .put("ts", System.currentTimeMillis())
         if (reason.isNotEmpty()) p.put("reason", reason)
         val env = NtfyCodec.envelope("ack", taskId, 0, p, Config.ntfyKey(this))
-        publish(Config.ntfyServer(this), Config.replyTopic(this), env)
+        publish(currentServer(), Config.replyTopic(this), env)
     }
 
     /** 失败现场：带回当前屏幕的前几个控件。 */
@@ -890,6 +902,19 @@ class BridgeService : Service() {
 
     private fun publish(server: String, topic: String, body: String): Boolean {
         if (topic.isEmpty()) return false
+        if (post(server, topic, body)) return true
+        // 这一台发不出去就换下一台：回执本身是幂等重发安全的，多投一条不会被执行两次
+        for (other in Config.endpoints(this)) {
+            if (other.trimEnd('/') == server.trimEnd('/')) continue
+            if (post(other, topic, body)) {
+                serverIdx = Config.endpoints(this).indexOf(other).coerceAtLeast(0)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun post(server: String, topic: String, body: String): Boolean {
         val url = server.trimEnd('/') + "/" + URLEncoder.encode(topic, "UTF-8")
         return try {
             val req = Request.Builder()

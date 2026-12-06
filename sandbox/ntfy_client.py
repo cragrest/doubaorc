@@ -125,6 +125,26 @@ class Chunks:
         return obj if isinstance(obj, dict) else None
 
 
+# 同一套协议，换个运营方。默认端点发不出去就顺着往下试
+FALLBACK_SERVERS = ["https://ntfy.envs.net", "https://ntfy.adminforge.de"]
+
+
+def candidates(server: str) -> list:
+    out = [server.rstrip("/")]
+    for s in FALLBACK_SERVERS:
+        if s.rstrip("/") not in out:
+            out.append(s.rstrip("/"))
+    return out
+
+
+def publish_any(servers: list, topic: str, body: str):
+    """按顺序试，返回 (成功与否, 实际用的服务器)。"""
+    for s in servers:
+        if publish(s, topic, body):
+            return True, s
+    return False, servers[0]
+
+
 def publish(server: str, topic: str, body: str) -> bool:
     url = f"{server}/{topic}"
     req = urllib.request.Request(
@@ -161,8 +181,12 @@ def cmd_send(args) -> int:
     if len(body.encode()) > 3900:
         print(f"警告：信封 {len(body.encode())} 字节，接近 ntfy 4096 上限，有被转成附件的风险", file=sys.stderr)
 
-    if not publish(server, topic, body):
+    servers = candidates(server) if not args.no_route else [server]
+    ok, used = publish_any(servers, topic, body)
+    if not ok:
         return 1
+    if used != server.rstrip("/"):
+        print(f"已换线路：{used}", file=sys.stderr)
     print(tid)
     return 0
 
@@ -213,15 +237,19 @@ def cmd_run(args) -> int:
         payload["device_id"] = args.device
     body = envelope("task", tid, 0, payload, key)
 
+    servers = candidates(server) if not args.no_route else [server]
     ack = None
     for attempt in range(1, args.retries + 1):
-        if not publish(server, topic, body):
+        ok, used = publish_any(servers, topic, body)
+        if not ok:
             print(f"[{attempt}/{args.retries}] 发布失败（ntfy 可能瞬时 503），重试", file=sys.stderr)
             time.sleep(2)
             continue
+        # 回执只会出现在真正收到任务的那一台
+        server = used
         deadline = time.time() + args.ack_timeout
         while time.time() < deadline:
-            for kind, p in poll(server, reply_topic, key, "10m"):
+            for kind, p in poll(used, reply_topic, key, "10m"):
                 if p.get("task_id") == tid and kind == "ack":
                     ack = p
                     break
@@ -279,6 +307,26 @@ def cmd_run(args) -> int:
         return 5
     print(f"结束 ok={done.get('ok')} failed_step={done.get('failed_step')}")
     return 0 if done.get("ok") else 6
+
+
+def cmd_qr(args) -> int:
+    """把通道行画成二维码。
+
+    内容只有一行 `host/topic#key`，手机端扫到即写入。图直接落盘，
+    由调用方决定怎么发给用户（聊天窗口里贴图片比贴一长串字符省事）。
+    """
+    import qr as qrlib
+
+    raw = args.channel.strip()
+    if "#" not in raw or "/" not in raw:
+        print("通道格式不对，应为 host/topic#key", file=sys.stderr)
+        return 2
+    # 去掉反引号、空格这类复制时粘上的杂质，避免扫出来对不上
+    raw = raw.replace("`", "").replace(" ", "")
+    out = args.out
+    qrlib.png(raw, out, scale=args.scale)
+    print(out)
+    return 0
 
 
 def cmd_doctor(args) -> int:
@@ -386,6 +434,7 @@ def main() -> int:
     s.add_argument("goal", nargs="?", default="")
     s.add_argument("steps", help="步骤数组的 JSON")
     s.add_argument("--ttl", type=int, default=300, help="任务有效期秒数，过期手机端拒收")
+    s.add_argument("--no-route", action="store_true", help="只在给定的服务器上发，不自动换线路")
     s.set_defaults(func=cmd_send)
 
     r = sub.add_parser("run", help="发任务并等到结果（推荐用这个）")
@@ -395,7 +444,13 @@ def main() -> int:
     r.add_argument("--ack-timeout", type=int, default=12, help="等签收的秒数")
     r.add_argument("--retries", type=int, default=3, help="无 ack 时重发次数上限")
     r.add_argument("--ttl", type=int, default=300)
+    r.add_argument("--no-route", action="store_true", help="只在给定的服务器上发，不自动换线路")
     r.set_defaults(func=cmd_run)
+
+    q = sub.add_parser("qr", help="把通道行画成二维码图片")
+    q.add_argument("--out", default="channel-qr.png", help="输出文件，默认 channel-qr.png")
+    q.add_argument("--scale", type=int, default=8, help="每个模块的像素数")
+    q.set_defaults(func=cmd_qr)
 
     d = sub.add_parser("doctor", help="体检：通道 / 在线 / 无障碍 / 版本")
     d.add_argument("--timeout", type=int, default=20)

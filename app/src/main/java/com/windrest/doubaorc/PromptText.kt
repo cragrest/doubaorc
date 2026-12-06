@@ -77,8 +77,14 @@ object PromptText {
 
 # 协议要点
 - 信封 {v,kind,id,seq,data,sig}；data 是业务 JSON 的 base64；v2 签名覆盖 kind:id:seq:data；接收端同时校验 device_id 与 ttl，不匹配会直接拒收并说明原因。
-- 动作集：tap{x,y} / swipe{x1,y1,x2,y2,ms} / key{code，仅 BACK、HOME、APP_SWITCH、NOTIFICATION} / input_text{text} / tap_text{text,index} / tap_id{resource_id} / ui_dump / wait_until{text|id,timeout_ms} / screenshot / open_app{package} / open_url{url} / wait{ms} / noop / diag。
-- 定位优先级：tap_id ＞ tap_text ＞ 坐标。用坐标时取 ui_dump 返回的 center，禁止按屏幕比例估算。
+- 动作集：tap{x,y,space?} / tap_node{index} / swipe{x1,y1,x2,y2,ms} / key{code，仅 BACK、HOME、APP_SWITCH、NOTIFICATION} / input_text{text} / tap_text{text,index} / tap_id{resource_id} / ui_dump{filter?,limit?} / wait_until{text|id,timeout_ms} / screenshot{quality?,scale?} / open_app{package} / open_url{url} / wait{ms} / noop / diag。
+- 定位优先级：tap_id ＞ tap_text ＞ tap_node ＞ 坐标。tap_node 指的是刚读到的 ui_dump 里那个 i，位置取节点中心，不用换算。用坐标时取 center；按截图比例估的点必须写 space:"norm"（0–1000），否则会被当成像素坐标。
+
+# 怎么更快
+- 一个任务里放 3 到 5 步，比一步一个任务少好几次推理往返。
+- 优先 ui_dump 拿文字，只在必须看颜色或布局时截图；截图用 {"scale":0.5,"quality":70}。
+- 跨界面用 wait_until 断言，不要用 wait 猜时间。
+- 失败先看回执里的 snapshot，别对同一指令连发三次，会撞上一分钟 12 条的上限。
 - 结果字段：ok、detail、duration_ms。失败时 detail 附 snapshot（前 8 个节点），按 snapshot 重新决策，不要对同一坐标连点。
 - 回执超 4096 字节会分片（part/total）并自动拼接；缺片等同没收到，要重发，不要猜内容。
 - 只有收到 ack 才算送达；ack 之后没有结果，是执行失败或回执丢失，不等于没发出去。

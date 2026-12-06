@@ -16,11 +16,38 @@ object Config {
     private const val KEY_NKEY = "ntfy_key"
     private const val KEY_CURSOR = "show_cursor"
     private const val KEY_RESTORE = "restore_app"
+    private const val KEY_AUTOROUTE = "auto_route"
 
     /** 传输方式：ws 为自建服务端，ntfy 为公共通道。 */
     const val MODE_WS = "ws"
     const val MODE_NTFY = "ntfy"
     const val DEFAULT_SERVER = "https://ntfy.sh"
+
+    /**
+     * 备用端点是同一套 ntfy 协议，只是换了运营方。
+     *
+     * 不换协议才能做到"同一个 topic 换一台服务器照样通"：topic 与 key 在任意一个
+     * ntfy 实例上都成立，所以额度用尽或实例挂掉时直接改 base url 即可。
+     */
+    private val FALLBACK_SERVERS = listOf(
+        "https://ntfy.envs.net",
+        "https://ntfy.adminforge.de"
+    )
+
+    /** 自动多路：默认开。关掉后只连用户填的那一台。 */
+    fun autoRoute(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_AUTOROUTE, true)
+    fun setAutoRoute(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_AUTOROUTE, on).apply()
+    }
+
+    /** 按顺序尝试的服务器列表：用户填的在前，备用在后，去重。 */
+    fun endpoints(ctx: Context): List<String> {
+        val primary = ntfyServer(ctx).trimEnd('/')
+        if (!autoRoute(ctx)) return listOf(primary)
+        return (listOf(primary) + FALLBACK_SERVERS)
+            .map { it.trimEnd('/') }
+            .distinctBy { it.removePrefix("https://").removePrefix("http://") }
+    }
 
     fun mode(ctx: Context): String = prefs(ctx).getString(KEY_MODE, MODE_WS) ?: MODE_WS
 
