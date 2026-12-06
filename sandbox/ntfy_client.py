@@ -25,6 +25,7 @@
 
 import argparse
 import base64
+import os
 import hashlib
 import hmac
 import json
@@ -33,6 +34,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+import aesctr
 
 
 def parse_channel(channel: str):
@@ -60,12 +63,19 @@ def sign(key: str, data: str) -> str:
 
 
 def envelope(kind: str, tid: str, seq: int, payload: dict, key: str) -> str:
-    b64 = base64.b64encode(
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-    ).decode()
-    # v2：把 kind/id/seq 一起签进去，回执不能被搬到别的任务上冒充
+    plain = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    if key:
+        # v3：CTR 加密，前 8 字节随机数当 IV 前缀，后 8 字节留给计数器
+        nonce = os.urandom(8)
+        ct = aesctr.ctr(aesctr.secret(key), nonce + bytes(8), plain)
+        b64 = base64.b64encode(nonce + ct).decode()
+        ver = 3
+    else:
+        b64 = base64.b64encode(plain).decode()
+        ver = 2
+    # v2 起把 kind/id/seq 一起签进去，回执不能被搬到别的任务上冒充
     return json.dumps(
-        {"v": 2, "kind": kind, "id": tid, "seq": seq, "data": b64,
+        {"v": ver, "kind": kind, "id": tid, "seq": seq, "data": b64,
          "sig": sign(key, f"{kind}:{tid}:{seq}:{b64}")},
         ensure_ascii=False, separators=(",", ":"),
     )
@@ -77,17 +87,22 @@ def open_envelope(raw: str, key: str):
     except Exception:
         return None
     ver = env.get("v")
-    if ver not in (1, 2):
+    if ver not in (1, 2, 3):
         return None
     data = env.get("data") or ""
     if not data:
         return None
     if key:
-        part = f"{env.get('kind')}:{env.get('id')}:{env.get('seq')}:{data}" if ver == 2 else data
+        part = f"{env.get('kind')}:{env.get('id')}:{env.get('seq')}:{data}" if ver >= 2 else data
         if not hmac.compare_digest(sign(key, part), (env.get("sig") or "")):
             return None
     try:
-        payload = json.loads(base64.b64decode(data).decode())
+        raw = base64.b64decode(data)
+        if ver == 3 and key:
+            if len(raw) < 9:
+                return None
+            raw = aesctr.ctr(aesctr.secret(key), raw[:8] + bytes(8), raw[8:])
+        payload = json.loads(raw.decode())
     except Exception:
         return None
     return env.get("kind"), env.get("id"), payload
@@ -334,6 +349,83 @@ def cmd_qr(args) -> int:
     return 0
 
 
+SCENE_DIR = os.path.join(os.path.expanduser("~"), ".doubao-rc", "scenes")
+
+
+def _scene_path(name: str) -> str:
+    safe = "".join(c for c in name if c.isalnum() or c in "-_")[:48]
+    if not safe:
+        raise SystemExit("场景名要有点内容")
+    return os.path.join(SCENE_DIR, safe + ".json")
+
+
+def cmd_scene(args) -> int:
+    """把一次成功的操作存成场景，下次直接复用。
+
+    存的是可执行步骤本身，不是自然语言描述：同一台手机上重放，结果可预期。
+    失败记录一并留下，下次先避开已知的坑。
+    """
+    os.makedirs(SCENE_DIR, exist_ok=True)
+
+    if args.scene_cmd == "list":
+        files = sorted(f for f in os.listdir(SCENE_DIR) if f.endswith(".json"))
+        if not files:
+            print("还没有场景")
+            return 0
+        for f in files:
+            with open(os.path.join(SCENE_DIR, f), encoding="utf-8") as fh:
+                d = json.load(fh)
+            print(f"{f[:-5]}\t{d.get('goal', '')}\t{len(d.get('steps', []))} 步")
+        return 0
+
+    if args.scene_cmd == "save":
+        try:
+            steps = json.loads(args.steps)
+        except Exception as e:
+            raise SystemExit(f"steps 不是合法 JSON：{e}")
+        if not isinstance(steps, list) or not steps:
+            raise SystemExit("steps 需要是至少含一步的数组")
+        data = {
+            "name": args.name,
+            "goal": args.goal,
+            "steps": steps,
+            "app": args.app,
+            "success": args.success,
+            "notes": args.notes,
+            "saved_ms": int(time.time() * 1000),
+        }
+        path = _scene_path(args.name)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        print(path)
+        return 0
+
+    # show / run
+    path = _scene_path(args.name)
+    if not os.path.exists(path):
+        print(f"没有这个场景：{args.name}", file=sys.stderr)
+        return 2
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if args.scene_cmd == "show":
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+
+    # run：走和 run 一样的收发路径，只是步骤从文件里取
+    run_args = argparse.Namespace(
+        channel=args.channel,
+        goal=data.get("goal", ""),
+        steps=json.dumps(data.get("steps", []), ensure_ascii=False),
+        device=args.device,
+        timeout=args.timeout,
+        ack_timeout=args.ack_timeout,
+        retries=args.retries,
+        ttl=args.ttl,
+        no_route=args.no_route,
+    )
+    return cmd_run(run_args)
+
+
 def cmd_doctor(args) -> int:
     """一条命令体检：通道能不能发、手机在不在线、无障碍开没开、协议版本对不对。"""
     server, topic, key = parse_channel(args.channel)
@@ -451,6 +543,29 @@ def main() -> int:
     r.add_argument("--ttl", type=int, default=300)
     r.add_argument("--no-route", action="store_true", help="只在给定的服务器上发，不自动换线路")
     r.set_defaults(func=cmd_run)
+
+    sc = sub.add_parser("scene", help="场景：把一次成功的操作存下来复用")
+    sc_sub = sc.add_subparsers(dest="scene_cmd", required=True)
+    sc_save = sc_sub.add_parser("save", help="保存场景")
+    sc_save.add_argument("--name", required=True)
+    sc_save.add_argument("--goal", default="")
+    sc_save.add_argument("--steps", required=True, help="步骤数组的 JSON")
+    sc_save.add_argument("--app", default="", help="涉及的应用包名")
+    sc_save.add_argument("--success", default="", help="怎样算成功，写成可观察的条件")
+    sc_save.add_argument("--notes", default="", help="已知的坑")
+    sc_sub.add_parser("list", help="列出场景")
+    sc_show = sc_sub.add_parser("show", help="看场景内容")
+    sc_show.add_argument("--name", required=True)
+    sc_run = sc_sub.add_parser("run", help="按场景跑一次")
+    sc_run.add_argument("channel")
+    sc_run.add_argument("--name", required=True)
+    sc_run.add_argument("--device", default="")
+    sc_run.add_argument("--timeout", type=int, default=90)
+    sc_run.add_argument("--ack-timeout", type=int, default=12)
+    sc_run.add_argument("--retries", type=int, default=3)
+    sc_run.add_argument("--ttl", type=int, default=300)
+    sc_run.add_argument("--no-route", action="store_true")
+    sc.set_defaults(func=cmd_scene)
 
     q = sub.add_parser("qr", help="把通道行画成二维码图片")
     q.add_argument("--out", default="channel-qr.png", help="输出文件，默认 channel-qr.png")

@@ -47,6 +47,12 @@ interface UiHost {
     // ---- 通道
     /** 打开扫一扫，扫到的通道由 Activity 写回配置。 */
     fun openScan()
+
+    /** 引导用：复制提示词并尝试填进豆包的输入框。 */
+    fun autoSendPrompt()
+
+    /** 无线调试：发一条带输入框的通知，并把用户带到开发者选项。 */
+    fun openAdbGuide()
     fun genChannel()
     fun useChannel()
     fun applyChannelPaste(raw: String)

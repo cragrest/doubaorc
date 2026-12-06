@@ -30,6 +30,7 @@ class SettingsView(private val host: UiHost) {
         const val ABOUT = 6
         const val HISTORY = 7
         const val PRESETS = 8
+        const val SECURITY = 9
     }
 
     private lateinit var backBtn: LinearLayout
@@ -42,6 +43,11 @@ class SettingsView(private val host: UiHost) {
     private lateinit var statusNote: TextView
     private lateinit var statusAction: android.widget.Button
     private lateinit var vDisplay: TextView
+    private lateinit var vSecurity: TextView
+    private lateinit var advancedBox: LinearLayout
+    private var qualityValue: TextView? = null
+    private var scaleValue: TextView? = null
+    private lateinit var boundValue: TextView
     private lateinit var vConn: TextView
     private lateinit var vMode: TextView
     private lateinit var vKeep: TextView
@@ -120,6 +126,7 @@ class SettingsView(private val host: UiHost) {
         pages[ABOUT] = buildAbout()
         pages[HISTORY] = buildHistory()
         pages[PRESETS] = buildPresets()
+        pages[SECURITY] = buildSecurity()
         render()
     }
 
@@ -145,6 +152,8 @@ class SettingsView(private val host: UiHost) {
             addView(navRow("显示与反馈", "光标、进度条、震动", DISPLAY, Ui.Ico.POINTER) { vDisplay = it })
             addView(ui.divider())
             addView(navRow("连接与通道", "复制通道与提示词", CONNECT, Ui.Ico.LINK2) { vConn = it })
+            addView(ui.divider())
+            addView(navRow("安全", "只接受绑定过的通道", SECURITY, Ui.Ico.LOCK) { vSecurity = it })
             addView(ui.divider())
             addView(navRow("执行方式", "无障碍 / 副屏", MODE, Ui.Ico.TERMINAL) { vMode = it })
             addView(ui.divider())
@@ -352,6 +361,26 @@ class SettingsView(private val host: UiHost) {
             addView(pasteBox)
         })
 
+        // 高级项放在同一页里折叠：常态不占视线，找的人一眼能看到
+        addView(ui.card().apply {
+            addView(ui.disclosure("高级：画质与流量", p.muted) { open -> ui.reveal(advancedBox, open) }
+                .apply { setPadding(0, 0, 0, 0) })
+            advancedBox = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                addView(ui.row("截图清晰度", "越低越省通道额度", value = "标准", chevron = true,
+                    onValue = { qualityValue = it }, onClick = { cycleQuality() }))
+                addView(ui.divider())
+                addView(ui.row("截图尺寸", "按比例缩小，AI 看清就够", value = "100%", chevron = true,
+                    onValue = { scaleValue = it }, onClick = { cycleScale() }))
+                addView(ui.caption(
+                    "一张 1080p 截图压成 base64 会顶满好几条消息。" +
+                        "省流档能省一半以上流量，代价是细小图标看不清。"
+                ).apply { setPadding(0, ui.dp(Space.S), 0, 0) })
+            }
+            addView(advancedBox)
+        })
+
         addView(ui.section("提示词"))
         addView(ui.card().apply {
             addView(ui.row("安装提示词", "让豆包装好工具并自检", value = "复制", icon = Ui.Ico.COPY, chevron = false) {
@@ -362,6 +391,64 @@ class SettingsView(private val host: UiHost) {
                 host.copyConnectPrompt()
             })
         })
+    }
+
+    // ================================================================ 安全
+
+    private fun buildSecurity(): LinearLayout = page().apply {
+        addView(ui.card().apply {
+            addView(ui.switchRow(
+                "只接受绑定过的通道",
+                "别的会话拿到通道也发不进指令",
+                ui.toggle().apply {
+                    setCheckedSilently(Config.trustBound(ui.ctx))
+                    onUserToggle = { on -> Config.setTrustBound(ui.ctx, on) }
+                }
+            ))
+            addView(ui.divider())
+            addView(ui.row(
+                "当前绑定",
+                "绑在引导那一步生成的那条通道上",
+                value = "…",
+                chevron = true,
+                onValue = { boundValue = it }
+            ) {
+                Config.bindCurrent(ui.ctx)
+                host.note("已把当前通道设为受信任")
+                render()
+            })
+        })
+        addView(ui.caption(
+            "绑定的是通道，不是某一次对话。换通道后旧通道立刻失效；" +
+                "想接新的，把开关关掉，或者在这里重新绑一次。"
+        ).apply { setPadding(ui.dp(Space.M), ui.dp(Space.S), ui.dp(Space.M), 0) })
+
+        addView(ui.section("加密"))
+        addView(ui.card().apply {
+            addView(ui.row("通道上的内容", "加密后再发出去", value = "AES-256", chevron = false))
+            addView(ui.divider())
+            addView(ui.row("消息完整性", "签名防篡改", value = "HMAC-SHA256", chevron = false))
+        })
+        addView(ui.caption(
+            "密钥就是通道 key，两端各算一遍，不经第三方。" +
+                "通道服务方只能看到一串 base64。"
+        ).apply { setPadding(ui.dp(Space.M), ui.dp(Space.S), ui.dp(Space.M), 0) })
+    }
+
+    private fun cycleQuality() {
+        val steps = listOf(55 to "省流", 75 to "标准", 85 to "清晰", 92 to "高清")
+        val cur = Config.shotQuality(ui.ctx)
+        val next = steps.firstOrNull { it.first > cur } ?: steps.first()
+        Config.setShotQuality(ui.ctx, next.first)
+        qualityValue?.text = next.second
+    }
+
+    private fun cycleScale() {
+        val steps = listOf(0.5f to "50%", 0.75f to "75%", 1f to "100%")
+        val cur = Config.shotScale(ui.ctx)
+        val next = steps.firstOrNull { it.first > cur + 0.01f } ?: steps.first()
+        Config.setShotScale(ui.ctx, next.first)
+        scaleValue?.text = next.second
     }
 
     // ================================================================ 执行方式
@@ -508,6 +595,14 @@ class SettingsView(private val host: UiHost) {
         addView(ui.card().apply {
             addView(ui.label("ADB").apply { setPadding(0, 0, 0, ui.dp(Space.XS)) })
             addView(ui.row("调试状态", desc = "开关与端口", value = "…", onValue = { adbValue = it }))
+            addView(ui.divider())
+            addView(ui.row(
+                "无线调试配对",
+                "通知里填配对码，或扫配对二维码",
+                value = "去配对",
+                icon = Ui.Ico.LINK,
+                chevron = true
+            ) { host.openAdbGuide() })
             adbNote = ui.caption("").apply { setPadding(0, ui.dp(Space.S), 0, 0) }
             addView(adbNote)
         })
@@ -688,6 +783,23 @@ class SettingsView(private val host: UiHost) {
             else -> "正常"
         }
         vAdv.text = if (ShellBridge.virtualDisplayOn()) "副屏已开" else ""
+        vSecurity.text = when {
+            !Config.trustBound(ui.ctx) -> "限制已关"
+            Config.boundTopic(ui.ctx).isEmpty() -> "未绑定"
+            Config.isBoundChannel(ui.ctx) -> "已绑定"
+            else -> "通道不符"
+        }
+        if (::boundValue.isInitialized) {
+            val t = Config.boundTopic(ui.ctx)
+            boundValue.text = if (t.isEmpty()) "未绑定" else "…" + t.takeLast(8)
+        }
+        qualityValue?.text = when {
+            Config.shotQuality(ui.ctx) <= 55 -> "省流"
+            Config.shotQuality(ui.ctx) <= 75 -> "标准"
+            Config.shotQuality(ui.ctx) <= 85 -> "清晰"
+            else -> "高清"
+        }
+        scaleValue?.text = "${(Config.shotScale(ui.ctx) * 100).toInt()}%"
         refreshAdv()
         if (::vHistory.isInitialized) {
             val n = TaskHistory.list(ui.ctx).size

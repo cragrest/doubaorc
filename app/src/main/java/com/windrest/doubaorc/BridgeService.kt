@@ -307,6 +307,8 @@ class BridgeService : Service() {
             try {
                 httpStream.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     if (!resp.isSuccessful) {
+                        // 429/5xx 大多是额度或实例过载：记下来，下一轮自动绕开
+                        if (resp.code == 429 || resp.code >= 500) Config.markDead(this, server)
                         updateStatus("通道返回 ${resp.code}")
                         throw IOException("http ${resp.code}")
                     }
@@ -341,6 +343,22 @@ class BridgeService : Service() {
 
                         when (opened.first) {
                             "task" -> {
+                                // 安全闸：只认绑定时那条通道，除非用户自己关掉限制
+                                if (Config.trustBound(this) && !Config.isBoundChannel(this)) {
+                                    appendLog("拒收：通道未绑定")
+                                    work.execute {
+                                        publish(
+                                            server, Config.replyTopic(this),
+                                            NtfyCodec.envelope(
+                                                "result", opened.second, 0,
+                                                JSONObject().put("ok", false)
+                                                    .put("error", "这台手机只接受绑定过的通道，去设置里换回它，或关掉这条限制"),
+                                                key
+                                            )
+                                        )
+                                    }
+                                    continue
+                                }
                                 val now = System.currentTimeMillis()
                                 synchronized(recentTasks) {
                                     recentTasks.addLast(now)
@@ -390,6 +408,8 @@ class BridgeService : Service() {
                     Thread.sleep(1000)
                     continue
                 }
+                // 从头就连不上也算这台不行，暂时排到队尾
+                Config.markDead(this, server)
                 lastError = "${t.javaClass.simpleName}: ${t.message ?: ""}".take(120)
                 if (running) updateStatus("通道断开: ${t.message ?: t.javaClass.simpleName}")
                 // 自动多路：这一台从头就连不上，换下一台，不打断用户
@@ -932,7 +952,19 @@ class BridgeService : Service() {
                 .url(url)
                 .post(body.toRequestBody("text/plain; charset=utf-8".toMediaType()))
                 .build()
-            httpPub.newCall(req).execute().use { it.isSuccessful }
+            httpPub.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    // 429 是额度或频率打满，记下来让下一轮换线；其它失败只是这一条没发出去
+                    if (resp.code == 429) Config.markDead(this, server)
+                    return@use false
+                }
+                // 新版 ntfy 会带 RateLimit 头，剩余为 0 时提前换线，别等下一条 429
+                val limit = resp.header("RateLimit")
+                val remaining = Regex("remaining\\s*=\\s*(\\d+)").find(limit ?: "")
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (remaining != null && remaining <= 0) Config.markDead(this, server)
+                true
+            }
         } catch (t: Throwable) {
             updateStatus("回执发送失败: ${t.message ?: "unknown"}")
             false

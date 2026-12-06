@@ -54,8 +54,11 @@ ntfy.sh/rc3f8a2b1c9d4e5f#<key>
 - 主页「最近一次」可展开回看每一步，本机留最近 20 条。
 - 经 Shizuku 或 root 打开系统模拟副屏，AI 在副屏干活，主屏照常用。
 - 五台公共实例并联：哪台不通或额度用完自动换下一台，也能关掉只走自己填的（自建、内网穿透都行）。
+- 通道上是密文：AES-256 加 HMAC 签名，密钥就是通道 key，服务方只看到一串 base64。
+- 默认只接受绑定过的那条通道，别的会话把通道行拿去了也发不进指令。
+- 截图清晰度与尺寸可调，格式优先 WebP，一张图能省三成字节。
 
-动作表、消息类型、返回结构在 [docs/protocol.md](docs/protocol.md)。
+动作表、消息类型、返回结构在 [docs/protocol.md](docs/protocol.md) · [docs/desktop.md](docs/desktop.md)。
 
 ## 安全
 
@@ -80,7 +83,7 @@ ntfy.sh/rc3f8a2b1c9d4e5f#<key>
 
 ## 文档
 
-[安装教程.md](安装教程.md) · [一键部署提示词.md](一键部署提示词.md) · [docs/protocol.md](docs/protocol.md) · [docs/speed.md](docs/speed.md) · [docs/virtual-display.md](docs/virtual-display.md) · [BUILD.md](BUILD.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+[安装教程.md](安装教程.md) · [一键部署提示词.md](一键部署提示词.md) · [docs/protocol.md](docs/protocol.md) · [docs/desktop.md](docs/desktop.md) · [docs/speed.md](docs/speed.md) · [docs/virtual-display.md](docs/virtual-display.md) · [BUILD.md](BUILD.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 

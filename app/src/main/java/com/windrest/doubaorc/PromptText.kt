@@ -80,6 +80,13 @@ object PromptText {
 - 动作集：tap{x,y,space?} / tap_node{index} / swipe{x1,y1,x2,y2,ms} / key{code，仅 BACK、HOME、APP_SWITCH、NOTIFICATION} / input_text{text} / tap_text{text,index} / tap_id{resource_id} / ui_dump{filter?,limit?} / wait_until{text|id,timeout_ms} / screenshot{quality?,scale?} / open_app{package} / open_url{url} / wait{ms} / noop / diag。
 - 定位优先级：tap_id ＞ tap_text ＞ tap_node ＞ 坐标。tap_node 指的是刚读到的 ui_dump 里那个 i，位置取节点中心，不用换算。用坐标时取 center；按截图比例估的点必须写 space:"norm"（0–1000），否则会被当成像素坐标。
 
+# 做完一次就存下来
+凡是跑通一段操作，用 scene 存成场景，下次直接复用，别重新摸索：
+  python3 sandbox/ntfy_client.py "<通道>" scene save --name 打开蓝牙 --goal "打开蓝牙" \
+      --steps '<跑通的步骤数组>' --success "蓝牙开关为开" --notes "设置首页慢，先等 1s"
+之后 场景列表 用 scene list 查，跑一次用 scene run --name ...。
+步骤要存可执行的 JSON，不要存"帮我打开蓝牙"这种描述；失败过的坎写进 --notes。
+
 # 怎么更快
 - 一个任务里放 3 到 5 步，比一步一个任务少好几次推理往返。
 - 优先 ui_dump 拿文字，只在必须看颜色或布局时截图；截图用 {"scale":0.5,"quality":70}。

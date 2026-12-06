@@ -158,9 +158,10 @@ class A11yExecutor(
             "tap_id" -> tapByMatcher(args.optString("resource_id", ""), 0) { n ->
                 n.id == args.optString("resource_id", "")
             }
+            // 没写参数就用用户在设置里选的画质，写了两者都以参数为准
             "screenshot" -> screenshot(
-                args.optInt("quality", 85),
-                args.optDouble("scale", 1.0).toFloat().coerceIn(0.2f, 1f)
+                args.optInt("quality", Config.shotQuality(ctx)),
+                args.optDouble("scale", Config.shotScale(ctx).toDouble()).toFloat().coerceIn(0.2f, 1f)
             )
             "open_app" -> runOnMain(timeoutMs) { openApp(args.optString("package", "")) }
             "open_url" -> runOnMain(timeoutMs) { openUrl(args.optString("url", "")) }
@@ -622,7 +623,10 @@ class A11yExecutor(
      * 截图。quality 与 scale 用来换速度：视觉模型吃掉一张 1080p PNG 的开销，
      * 往往比"看不清一个像素"代价大得多，所以默认允许降低清晰度。
      */
-    private fun screenshot(quality: Int = 85, scale: Float = 1f): StepResult {
+    private fun screenshot(
+        quality: Int = Config.shotQuality(ctx),
+        scale: Float = Config.shotScale(ctx)
+    ): StepResult {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return StepResult(false, JSONObject(), "截图需要 Android 11+（API 30）", 0)
         }
@@ -631,6 +635,7 @@ class A11yExecutor(
         val latch = CountDownLatch(1)
         var b64: String? = null
         var failure: String? = null
+        var format = "jpeg"
 
         val callback = object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
@@ -647,7 +652,14 @@ class A11yExecutor(
                         raw
                     }
                     val baos = ByteArrayOutputStream()
-                    bmp?.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), baos)
+                    // WebP 同画质比 JPEG 小三成左右，通道额度是按字节算的
+                    val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
+                    } else {
+                        Bitmap.CompressFormat.JPEG
+                    }
+                    bmp?.compress(fmt, quality.coerceIn(30, 95), baos)
+                    format = if (fmt == Bitmap.CompressFormat.WEBP_LOSSY) "webp" else "jpeg"
                     b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                 } catch (t: Throwable) {
                     failure = t.message
@@ -679,7 +691,7 @@ class A11yExecutor(
         return if (data != null) {
             StepResult(
                 true,
-                JSONObject().put("screenshot_b64", data).put("format", "jpeg"),
+                JSONObject().put("screenshot_b64", data).put("format", format),
                 null, 0
             )
         } else {

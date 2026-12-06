@@ -167,10 +167,11 @@ class ScanActivity : ComponentActivity() {
         }
     }
 
-    /** 容忍二维码里带 url 前缀或包裹一层 JSON。 */
+    /** 容忍二维码里带 url 前缀或包裹一层 JSON；无线调试的配对码也认。 */
     private fun extract(raw: String): String? {
         val s = raw.trim()
         if (s.isEmpty()) return null
+        if (s.startsWith("WIFI:T:ADB", true)) return s
         if (s.startsWith("{")) {
             return try {
                 val o = org.json.JSONObject(s)

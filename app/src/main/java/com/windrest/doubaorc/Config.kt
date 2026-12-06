@@ -17,6 +17,11 @@ object Config {
     private const val KEY_CURSOR = "show_cursor"
     private const val KEY_RESTORE = "restore_app"
     private const val KEY_AUTOROUTE = "auto_route"
+    private const val KEY_DEAD = "dead_servers"
+    private const val KEY_TRUST = "trust_bound"
+    private const val KEY_BOUND_TOPIC = "bound_topic"
+    private const val KEY_QUALITY = "shot_quality"
+    private const val KEY_SCALE = "shot_scale"
 
     /** 传输方式：ws 为自建服务端，ntfy 为公共通道。 */
     const val MODE_WS = "ws"
@@ -57,13 +62,96 @@ object Config {
         prefs(ctx).edit().putBoolean(KEY_AUTOROUTE, on).apply()
     }
 
-    /** 按顺序尝试的服务器列表：用户填的在前，备用在后，去重。 */
+    /**
+     * 按顺序尝试的服务器列表：用户填的在前，备用在后，去重。
+     *
+     * 最近明确失败的（额度用完、5xx、连不上）会被挪到最后，实在全挂了才回到原顺序，
+     * 免得每次都先去撞那台已经没额度的。
+     */
     fun endpoints(ctx: Context): List<String> {
         val primary = ntfyServer(ctx).trimEnd('/')
         if (!autoRoute(ctx)) return listOf(primary)
-        return (listOf(primary) + FALLBACK_SERVERS)
+        val all = (listOf(primary) + FALLBACK_SERVERS)
             .map { it.trimEnd('/') }
             .distinctBy { it.removePrefix("https://").removePrefix("http://") }
+        val bad = deadServers(ctx)
+        val (ok, dead) = all.partition { it !in bad }
+        return if (ok.isEmpty()) all else ok + dead
+    }
+
+    /** 一台服务器被判定"暂时别用"的时长：额度按天恢复，但十分钟足够让一次会话绕过去。 */
+    private const val DEAD_TTL = 10 * 60 * 1000L
+
+    /** 记录哪台刚刚出来问题，存成 "host|时间戳" 的逗号串。 */
+    fun markDead(ctx: Context, server: String) {
+        val host = server.trimEnd('/')
+        val now = System.currentTimeMillis()
+        val kept = deadServers(ctx).toMutableSet()
+        kept.add(host)
+        val text = kept.joinToString(",") { "$it|$now" }
+        prefs(ctx).edit().putString(KEY_DEAD, text).apply()
+    }
+
+    fun clearDead(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_DEAD).apply()
+    }
+
+    private fun deadServers(ctx: Context): Set<String> {
+        val raw = prefs(ctx).getString(KEY_DEAD, "") ?: ""
+        if (raw.isEmpty()) return emptySet()
+        val now = System.currentTimeMillis()
+        val alive = LinkedHashSet<String>()
+        val fresh = ArrayList<String>()
+        for (item in raw.split(",")) {
+            val parts = item.split("|")
+            if (parts.size != 2) continue
+            val ts = parts[1].toLongOrNull() ?: continue
+            if (now - ts < DEAD_TTL) {
+                alive.add(parts[0])
+                fresh.add(item)
+            }
+        }
+        if (fresh.size != raw.split(",").size) {
+            prefs(ctx).edit().putString(KEY_DEAD, fresh.joinToString(",")).apply()
+        }
+        return alive
+    }
+
+    // ---------------------------------------------------------------- 安全
+
+    /**
+     * 只接受绑定过的那条通道。默认开：绑定之后，别人另发一条通道也进不来，
+     * 除非用户自己去设置里关掉这个限制。
+     */
+    fun trustBound(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_TRUST, true)
+    fun setTrustBound(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_TRUST, on).apply()
+    }
+
+    fun boundTopic(ctx: Context): String = prefs(ctx).getString(KEY_BOUND_TOPIC, "") ?: ""
+
+    /** 把当前通道记为受信任的那条。 */
+    fun bindCurrent(ctx: Context) {
+        prefs(ctx).edit().putString(KEY_BOUND_TOPIC, ntfyTopic(ctx)).apply()
+    }
+
+    /** 当前通道是否就是绑定时用的那条。没绑定过一律视为不信。 */
+    fun isBoundChannel(ctx: Context): Boolean {
+        val b = boundTopic(ctx)
+        return b.isNotEmpty() && b == ntfyTopic(ctx)
+    }
+
+    // ---------------------------------------------------------------- 画质
+
+    /** 截图默认 JPEG 质量。调低能省通道字节，也省 AI 端的解码开销。 */
+    fun shotQuality(ctx: Context): Int = prefs(ctx).getInt(KEY_QUALITY, 85).coerceIn(30, 95)
+    fun setShotQuality(ctx: Context, q: Int) {
+        prefs(ctx).edit().putInt(KEY_QUALITY, q.coerceIn(30, 95)).apply()
+    }
+
+    fun shotScale(ctx: Context): Float = prefs(ctx).getFloat(KEY_SCALE, 1f).coerceIn(0.2f, 1f)
+    fun setShotScale(ctx: Context, s: Float) {
+        prefs(ctx).edit().putFloat(KEY_SCALE, s.coerceIn(0.2f, 1f)).apply()
     }
 
     fun mode(ctx: Context): String = prefs(ctx).getString(KEY_MODE, MODE_WS) ?: MODE_WS

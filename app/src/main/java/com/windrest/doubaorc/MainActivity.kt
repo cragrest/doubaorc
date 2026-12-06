@@ -196,6 +196,12 @@ class MainActivity : Activity(), UiHost {
         if (requestCode != REQ_SCAN || resultCode != RESULT_OK) return
         val raw = data?.getStringExtra(ScanActivity.EXTRA_TEXT).orEmpty()
         if (raw.isEmpty()) return
+        // 无线调试的二维码走配对流程，不当作通道写进配置
+        if (raw.startsWith("WIFI:T:ADB", true)) {
+            val r = AdbGuide.fromQr(this, raw)
+            note(r ?: "这个二维码没带配对密码")
+            return
+        }
         applyChannelPaste(raw)
         if (Config.ntfyTopic(this).isNotEmpty()) {
             useChannel()
@@ -446,6 +452,49 @@ class MainActivity : Activity(), UiHost {
         Config.saveNtfy(this, Config.nextChannelServer(this), topic, key)
         refresh()
         note("通道已生成，复制给豆包")
+    }
+
+    /**
+     * 引导第 3 步：把提示词送进豆包。
+     *
+     * 先复制到剪贴板兜底，再开豆包、等它起来、把字填进输入框、点发送。
+     * 任何一步不对（豆包没装、界面结构变了、无障碍被关）都只是退回手动粘贴，
+     * 不会假装成功。
+     */
+    override fun autoSendPrompt() {
+        copyConnectPrompt()
+        val pkg = "com.larus.nova"
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+        if (intent == null) {
+            note("没找到豆包，提示词已复制，手动粘贴即可")
+            return
+        }
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val svc = A11yService.instance
+        if (svc == null) {
+            note("提示词已复制，粘贴到豆包就行")
+            return
+        }
+        val ch = channelText()
+        if (ch.isEmpty()) return
+        val text = PromptText.connect(ch, deviceId())
+        Handler(Looper.getMainLooper()).postDelayed({
+            val filled = svc.fillActiveEditor(text)
+            note(if (filled) "已填好，正在发送" else "没找到输入框，提示词已复制")
+            if (filled) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (!svc.clickByLabel("发送", "Send")) note("没找到发送按钮，手动点一下")
+                }, 700)
+            }
+        }, 1800)
+    }
+
+    override fun openAdbGuide() {
+        AdbGuide.show(this)
+        // 顺带把用户送到开发者选项：找不到无线调试页就停在开发者选项，不硬跳
+        runCatching { startActivity(AdbGuide.wirelessIntent()) }
+            .onFailure { runCatching { startActivity(AdbGuide.devOptionsIntent()) } }
+        note("通知里填配对码；也可以扫无线调试的二维码")
     }
 
     override fun useChannel() {

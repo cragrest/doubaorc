@@ -214,7 +214,7 @@ class OnboardView(private val host: UiHost) {
                 path.visibility = View.GONE
                 channelBox.visibility = View.VISIBLE
                 channelLine.text = host.channelText()
-                primary.text = "再复制一次提示词"
+                primary.text = "帮我打开豆包并填好"
                 tip.text = "没有收到回复？先确认发的是工作任务模式，不是普通聊天。"
                 foot.text = "绑定成功后这一页会自己前进；也可以直接跳过。"
             }
@@ -285,6 +285,11 @@ class OnboardView(private val host: UiHost) {
         when (step) {
             1 -> host.openA11ySettings()
             2 -> host.setupAndCopyPrompt()
+            3 -> {
+                // 没通道先补一条，否则复制出来的是空的
+                if (host.channelText().isEmpty()) host.setupAndCopyPrompt()
+                host.autoSendPrompt()
+            }
             else -> host.finishOnboard(MainActivity.MODE_A11Y)
         }
     }

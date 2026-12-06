@@ -21,6 +21,10 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
 
+        <receiver
+            android:name=".AdbCodeReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".ScanActivity"
             android:exported="false"
