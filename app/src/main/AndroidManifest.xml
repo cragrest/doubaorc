@@ -45,9 +45,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <!-- doubaorc 是现在的链接前缀，agentbridge 留着只为让早前发出去的链接还能用 -->
                 <data android:scheme="doubaorc" android:host="setup" />
                 <data android:scheme="agentbridge" android:host="setup" />
-                <data android:scheme="doubaorc" android:host="setup" />
             </intent-filter>
         </activity>
 
