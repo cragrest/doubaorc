@@ -198,8 +198,13 @@ class MainActivity : Activity(), UiHost {
         if (raw.isEmpty()) return
         // 无线调试的二维码走配对流程，不当作通道写进配置
         if (raw.startsWith("WIFI:T:ADB", true)) {
-            val r = AdbGuide.fromQr(this, raw)
-            note(r ?: "这个二维码没带配对密码")
+            val pwd = AdbGuide.parseQr(raw)
+            if (pwd == null) {
+                note("这个二维码没带配对密码")
+            } else {
+                AdbGuide.pairAsync(this, pwd)
+                note("正在配对，结果看通知")
+            }
             return
         }
         applyChannelPaste(raw)

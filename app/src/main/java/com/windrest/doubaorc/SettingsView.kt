@@ -562,11 +562,13 @@ class SettingsView(private val host: UiHost) {
         val adb = ShellBridge.adbState()
         adbValue?.text = adb.detail
         // 不重复上方状态，只说明该怎么做
-        adbNote.text = if (adb.enabled) {
+        val base = if (adb.enabled) {
             "调试已开：连一次电脑授权 Shizuku 即可。"
         } else {
             "未开调试。免 root 走 Shizuku（一次性 adb 授权）。"
         }
+        val last = AdbGuide.lastResult(ui.ctx)
+        adbNote.text = if (last.isEmpty()) base else "$base\n上次配对：$last"
     }
 
     private fun buildAdvanced(): LinearLayout = page().apply {
