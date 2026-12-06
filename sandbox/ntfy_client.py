@@ -126,7 +126,12 @@ class Chunks:
 
 
 # 同一套协议，换个运营方。默认端点发不出去就顺着往下试
-FALLBACK_SERVERS = ["https://ntfy.envs.net", "https://ntfy.adminforge.de"]
+FALLBACK_SERVERS = [
+    "https://ntfy.envs.net",
+    "https://ntfy.tedomum.fr",
+    "https://notify.utilibre.org",
+    "https://ntfy.mzte.de",
+]
 
 
 def candidates(server: str) -> list:

@@ -328,7 +328,8 @@ class HomeView(private val host: UiHost) {
         channelCard.visibility = if (ch.isEmpty()) View.GONE else View.VISIBLE
         if (ch.isNotEmpty()) {
             // 只显示尾部，点按复制完整通道
-            val topic = ch.substringBefore('#').removePrefix("ntfy.sh/")
+            // 通道可能挂在任意实例上，只取 topic 尾巴，不假设是哪台服务器
+            val topic = ch.substringBefore('#').substringAfterLast('/')
             channelValue.text = "…" + topic.takeLast(8)
         }
         facts.text = state.facts

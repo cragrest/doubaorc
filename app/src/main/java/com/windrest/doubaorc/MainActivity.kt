@@ -442,7 +442,8 @@ class MainActivity : Activity(), UiHost {
     override fun genChannel() {
         val topic = "rc" + UUID.randomUUID().toString().replace("-", "").take(14)
         val key = UUID.randomUUID().toString().replace("-", "")
-        Config.saveNtfy(this, Config.DEFAULT_SERVER, topic, key)
+        // 每次换一条就换一台实例，某台抽风时用户多点两下就能换到活的那台
+        Config.saveNtfy(this, Config.nextChannelServer(this), topic, key)
         refresh()
         note("通道已生成，复制给豆包")
     }
@@ -468,7 +469,12 @@ class MainActivity : Activity(), UiHost {
         note("已填入，点「用这个连接」")
     }
 
-    /** 接受 ntfy.sh/topic#key、https://ntfy.sh/topic#key 与 {"server","topic","key"}。 */
+    /**
+     * 接受 `host/topic#key`、`https://host:8080/topic#key` 与 `{"server","topic","key"}`。
+     *
+     * host 不限于 ntfy.sh：自建实例、内网穿透的公网域名都能填，
+     * 只要能提供同一套 ntfy 接口（`POST /<topic>` 发、`GET /<topic>/json` 收）。
+     */
     private fun parseChannel(raw: String): Array<String>? {
         val s = raw.trim()
         if (s.isEmpty()) return null
@@ -484,18 +490,23 @@ class MainActivity : Activity(), UiHost {
         }
         val hash = s.indexOf('#')
         if (hash <= 0) return null
-        val left = s.substring(0, hash)
-        val key = s.substring(hash + 1).trim()
+        val left = s.substring(0, hash).trim().removePrefix("`").removeSuffix("`")
+        val key = s.substring(hash + 1).trim().removePrefix("`")
         if (key.isEmpty()) return null
-        val slash = left.indexOf('/')
-        val hasHost = left.contains("/")
-        val server = if (slash > 0) {
-            val host = left.substring(0, slash)
-            if (host.startsWith("http")) host else "https://$host"
-        } else Config.DEFAULT_SERVER
-        val topic = if (hasHost) left.substring(left.lastIndexOf('/') + 1) else left
+        if (!left.contains("/")) return arrayOf(Config.DEFAULT_SERVER, left, key)
+
+        // 没写协议就按 https 补，写了的保留（内网穿透常见 http）
+        val url = if (left.startsWith("http://") || left.startsWith("https://")) left else "https://$left"
+        val uri = try {
+            java.net.URI(url)
+        } catch (_: Throwable) {
+            return null
+        }
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) ":${uri.port}" else ""
+        val topic = uri.path.trim('/')
         if (topic.isEmpty()) return null
-        return arrayOf(server, topic, key)
+        return arrayOf("${uri.scheme}://$host$port", topic, key)
     }
 
     override fun channelText(): String {

@@ -31,8 +31,25 @@ object Config {
      */
     private val FALLBACK_SERVERS = listOf(
         "https://ntfy.envs.net",
-        "https://ntfy.adminforge.de"
+        "https://ntfy.tedomum.fr",
+        "https://notify.utilibre.org",
+        "https://ntfy.mzte.de"
     )
+
+    /** "换一条"轮着用的公共实例：都是同一套协议，哪台活着都能通。 */
+    private val CHANNEL_SERVERS = listOf(DEFAULT_SERVER) + FALLBACK_SERVERS
+
+    /**
+     * 换一条时换一台服务器。
+     *
+     * 只换 host 不换协议，所以生成出来的通道行依旧是 `host/topic#key`，
+     * 命令行那边不用做任何区分。
+     */
+    fun nextChannelServer(ctx: Context): String {
+        val n = prefs(ctx).getInt("channel_server_idx", 0)
+        prefs(ctx).edit().putInt("channel_server_idx", (n + 1) % CHANNEL_SERVERS.size).apply()
+        return CHANNEL_SERVERS[n % CHANNEL_SERVERS.size]
+    }
 
     /** 自动多路：默认开。关掉后只连用户填的那一台。 */
     fun autoRoute(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_AUTOROUTE, true)

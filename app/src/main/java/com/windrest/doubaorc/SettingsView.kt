@@ -335,7 +335,7 @@ class SettingsView(private val host: UiHost) {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
                 channelInput = EditText(ui.ctx).apply {
-                    hint = "ntfy.sh/topic#key"
+                    hint = "host/topic#key，任意 ntfy 实例或自己的域名都行"
                     textSize = Type.BODY_SM
                     setTextColor(p.ink)
                     setHintTextColor(p.muted)

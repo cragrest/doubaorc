@@ -59,6 +59,8 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
+    // 扫码页要当 LifecycleOwner 用：CameraX 绑定生命周期靠它，裸 Activity 会崩
+    implementation("androidx.activity:activity:1.8.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 免 root 提权：Shizuku 把 App 临时借到 shell 权限，足够执行 settings/am/input 这一级别
     implementation("dev.rikka.shizuku:api:13.1.5")

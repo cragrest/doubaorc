@@ -1,7 +1,6 @@
 package com.windrest.doubaorc
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +9,7 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -29,8 +29,11 @@ import java.util.concurrent.Executors
  *
  * 扫到就结束本页并把字符串回给调用方，写入配置与是否重连都由调用方决定，
  * 这一页不碰 SharedPreferences，避免扫错一次就把已有通道覆盖掉。
+ *
+ * 继承 ComponentActivity 而不是裸 Activity：CameraX 绑定时要求宿主是 LifecycleOwner，
+ * 裸 Activity 会抛 ClassCastException，相机还没打就开始报错。
  */
-class ScanActivity : Activity() {
+class ScanActivity : ComponentActivity() {
 
     private lateinit var previewView: PreviewView
     private lateinit var hint: TextView

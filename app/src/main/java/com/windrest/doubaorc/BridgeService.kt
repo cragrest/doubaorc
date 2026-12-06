@@ -224,6 +224,7 @@ class BridgeService : Service() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     sawOpen = true
                     attempt = 0
+                    connected = true
                     updateStatus("已连接")
                     // 绑定过即记下，断线不会让引导退回上一步
                     getSharedPreferences("bridge", MODE_PRIVATE).edit()
@@ -283,6 +284,8 @@ class BridgeService : Service() {
     private fun loopNtfy() {
         var attempt = 0
         var since = ""
+        // 连上过再断，多半是换网或省电掐流，原地重连即可，不必换服务器也不必报错
+        var streamed = false
 
         while (running) {
             val server = currentServer().trimEnd('/')
@@ -308,6 +311,7 @@ class BridgeService : Service() {
                         throw IOException("http ${resp.code}")
                     }
                     attempt = 0
+                    streamed = true
                     updateStatus("已连接")
                     // 绑定过一次就记住：引导页不会因为一次断线又退回第 3 步
                     getSharedPreferences("bridge", MODE_PRIVATE).edit()
@@ -379,9 +383,16 @@ class BridgeService : Service() {
                     }
                 }
             } catch (t: Throwable) {
+                if (streamed && t is IOException) {
+                    // 已经跑通过，断线只当网络抖动：不记错误、不换线，1 秒后原地重连
+                    streamed = false
+                    if (running) updateStatus("重连中…")
+                    Thread.sleep(1000)
+                    continue
+                }
                 lastError = "${t.javaClass.simpleName}: ${t.message ?: ""}".take(120)
                 if (running) updateStatus("通道断开: ${t.message ?: t.javaClass.simpleName}")
-                // 自动多路：这一台连不上就换下一台，不打断用户
+                // 自动多路：这一台从头就连不上，换下一台，不打断用户
                 val all = Config.endpoints(this)
                 if (all.size > 1) serverIdx = (serverIdx + 1) % all.size
             }
